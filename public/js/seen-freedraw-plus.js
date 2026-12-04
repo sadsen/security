@@ -1,0 +1,713 @@
+/*
+============================================================
+   SEEN Free-Draw Plus — تحسينات الرسم الحر
+   • مكتبة أيقونات بأسلوب PowerPoint (Filled + Outline) عبر SeenIcons
+   • تحديد العناصر، نسخ/قص/لصق/تكرار/حذف بالاختصارات والقائمة اليمنى
+   • تدوير الأيقونات، شفافية النص ومحاذاته
+   • توافق كامل مع ملفات الخرائط القديمة: الحقول الجديدة اختيارية،
+     وحقل iconName القديم يبقى كما هو (أيقونات Google Material تعمل كما كانت)
+   يعتمد على: FREE_DRAW, MAP, UI, bus (من main.js) و window.SeenIcons
+============================================================
+*/
+(function () {
+    'use strict';
+
+    if (typeof FREE_DRAW === 'undefined' || typeof bus === 'undefined' || !window.SeenIcons) {
+        console.warn('SEEN free-draw plus: dependencies missing, skipped.');
+        return;
+    }
+
+    const FD = FREE_DRAW;
+    const Icons = window.SeenIcons;
+    const proto = Object.getPrototypeOf(FD);
+    const L = (ar, en) => (window.I18n && I18n.language === 'en') ? en : ar;
+    const dir = () => (window.I18n ? I18n.dir : 'rtl');
+    const toast = (ar, en) => bus.emit('toast', window.I18n ? I18n.live(() => L(ar, en)) : ar);
+    const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+    const DEFAULT_SEEN_COLOR = '#1f2937';
+    const SEEN_BASE_SIZE = 32;
+    const EXTRA_FIELDS = { icon: ['rotation', 'bg'], text: ['opacity', 'align'] };
+    const canEdit = () => !MAP.shareMode && MAP.editMode;
+
+    /* ---------------- عرض الأيقونات ---------------- */
+    // يدعم نسختي main.js: الأحدث (renderIconContent + تحجيم حسب التكبير + خلفية دائرية)
+    // والأقدم (أيقونة Material ثابتة الحجم).
+    const HAS_RENDER = typeof proto.renderIconContent === 'function';
+
+    function seenSize(item) {
+        if (HAS_RENDER && typeof FD.iconPixelSize === 'function') {
+            return Math.max(8, Math.round(FD.iconPixelSize(item) * SEEN_BASE_SIZE / 24));
+        }
+        return Math.round(SEEN_BASE_SIZE * (Number(item.scale) || 1));
+    }
+
+    function renderSeenIcon(item, element) {
+        const ref = Icons.parse(item.iconName);
+        const size = seenSize(item);
+        const circle = item.iconBackgroundEnabled === true && typeof FD.iconBackground === 'function' ? FD.iconBackground(item) : null;
+        const plate = !circle && item.bg !== false && size >= 14;
+        const label = Icons.icons[ref.id][window.I18n && I18n.language === 'en' ? 'en' : 'ar'];
+        element.style.cssText = 'position:relative;display:flex;align-items:center;justify-content:center;line-height:0;';
+        element.innerHTML =
+            (circle ? `<span class="free-draw-icon-background" aria-hidden="true" style="position:absolute;inset:-12%;border-radius:50%;pointer-events:none;background-color:${circle.iconBackgroundColor};opacity:${circle.iconBackgroundOpacity}"></span>` : '') +
+            `<div class="seen-map-icon${plate ? ' seen-map-icon--plate' : ''}" style="position:relative;width:${size}px;height:${size}px">` +
+            `<img src="${Icons.dataUri(ref.id, ref.variant, item.color)}" width="${size}" height="${size}" alt="${esc(label)}" draggable="false"></div>`;
+    }
+
+    function finishIcon(item, el) {
+        if (!el) return;
+        const rot = Number(item.rotation) || 0;
+        el.style.transform = rot ? `rotate(${rot}deg)` : '';
+        el.style.transformOrigin = '50% 50%';
+        el.dataset.freeId = item.id;
+        el.classList.toggle('seen-fd-selected', selected === item);
+    }
+
+    function decorateIcon(item) {
+        const el = item.marker && item.marker.content;
+        if (!el) return;
+        if (HAS_RENDER) FD.renderIconContent(item, el);
+        else if (Icons.parse(item.iconName)) renderSeenIcon(item, el);
+        finishIcon(item, el);
+    }
+
+    function decorateText(item, el) {
+        el = el || (item.marker && item.marker.content);
+        if (!el) return;
+        const op = Number(item.opacity);
+        el.style.opacity = Number.isFinite(op) && op > 0 && op < 1 ? String(op) : '';
+        el.style.textAlign = ['right', 'center', 'left'].includes(item.align) ? item.align : '';
+        el.dataset.freeId = item.id;
+        el.classList.toggle('seen-fd-selected', selected === item);
+    }
+
+    /* ---------------- الحقول الإضافية (حفظ/تحميل) ---------------- */
+    let pending = null; // id → بيانات العنصر أثناء applyState
+    function takeExtras(item) {
+        const data = pending && pending.get(item.id);
+        if (!data) return;
+        (EXTRA_FIELDS[item.type] || []).forEach(k => { if (data[k] !== undefined) item[k] = data[k]; });
+    }
+
+    const orig = {
+        renderIconContent: proto.renderIconContent,
+        createIconMarker: proto.createIconMarker,
+        updateIconMarker: proto.updateIconMarker,
+        createTextMarker: proto.createTextMarker,
+        applyTextBackgroundStyle: proto.applyTextBackgroundStyle,
+        exportState: proto.exportState,
+        applyState: proto.applyState,
+        attachEditCardEvents: proto.attachEditCardEvents,
+        deleteItem: proto.deleteItem
+    };
+
+    // ينشئ العلامة مع ربط مستمع السحب دائمًا، ثم يضبط قابلية السحب حسب وضع التحرير الحالي،
+    // حتى تبقى العناصر (ومنها المنسوخة) قابلة للنقل عند تفعيل التحرير بعد تحميل الخريطة.
+    function createWithDrag(fn, item) {
+        const previous = FD.editMode;
+        FD.editMode = true;
+        try { fn.call(FD, item); } finally { FD.editMode = previous; }
+        if (item.marker) item.marker.gmpDraggable = canEdit();
+    }
+    bus.on('editMode:change', on => {
+        FD.editMode = !!on;
+        FD.items.forEach(i => { if (i.marker) i.marker.gmpDraggable = !!on && !MAP.shareMode; });
+        if (!on) { hideMenu(); clearSelection(); }
+    });
+
+    if (HAS_RENDER) {
+        FD.renderIconContent = function (item, element) {
+            if (Icons.parse(item.iconName)) renderSeenIcon(item, element);
+            else orig.renderIconContent.call(this, item, element);
+            finishIcon(item, element);
+        };
+    }
+
+    FD.createIconMarker = function (item) {
+        takeExtras(item);
+        createWithDrag(orig.createIconMarker, item);
+        decorateIcon(item);
+        wireItem(item);
+    };
+    FD.updateIconMarker = function (item) {
+        orig.updateIconMarker.call(this, item);
+        decorateIcon(item);
+    };
+    FD.createTextMarker = function (item) {
+        takeExtras(item);
+        createWithDrag(orig.createTextMarker, item);
+        decorateText(item);
+        wireItem(item);
+    };
+    FD.applyTextBackgroundStyle = function (element, item) {
+        orig.applyTextBackgroundStyle.call(this, element, item);
+        decorateText(item, element);
+    };
+    FD.exportState = function () {
+        const result = orig.exportState.call(this);
+        (result.freeDraw || []).forEach((data, i) => {
+            const item = this.items[i];
+            if (!item || item.id !== data.id) return;
+            (EXTRA_FIELDS[item.type] || []).forEach(k => { if (item[k] !== undefined) data[k] = item[k]; });
+        });
+        return result;
+    };
+    FD.applyState = function (state) {
+        const selectedId = selected && selected.id;
+        pending = state && Array.isArray(state.freeDraw) ? new Map(state.freeDraw.map(d => [d.id, d])) : null;
+        try { orig.applyState.call(this, state); } finally { pending = null; }
+        selected = null;
+        const again = selectedId && this.items.find(i => i.id === selectedId);
+        if (again) select(again);
+        hideMenu();
+    };
+    FD.deleteItem = function (item) {
+        if (selected === item) selected = null;
+        orig.deleteItem.call(this, item);
+    };
+    // إدراج أيقونة: نفس سلوك الإصدار السابق، مع لون داكن افتراضي لأيقونات سِين
+    FD.addIcon = function (latLng) {
+        this.iconPicker.show(iconName => {
+            const seen = !!Icons.parse(iconName);
+            const item = { id: newId(), type: 'icon', position: latLng, iconName, color: seen ? DEFAULT_SEEN_COLOR : '#4285f4', scale: 1 };
+            if (seen) item.bg = true;
+            this.createIconMarker(item);
+            this.items.push(item);
+            bus.emit('persist');
+            bus.emit('toast', I18n.live(() => I18n.msg('ui_82c042ce1f', null, '', '')));
+            MAP.modeFreeDraw = false;
+            UI.setActiveMode('default');
+            select(item);
+        });
+    };
+
+    /* ---------------- التحديد ---------------- */
+    let selected = null;
+    function select(item) {
+        if (selected && selected !== item) selected.marker?.content?.classList.remove('seen-fd-selected');
+        selected = item || null;
+        if (selected) selected.marker?.content?.classList.add('seen-fd-selected');
+    }
+    function clearSelection() { select(null); }
+
+    function wireItem(item) {
+        const el = item.marker && item.marker.content;
+        if (!el || el.dataset.seenWired) return;
+        el.dataset.seenWired = '1';
+        el.addEventListener('pointerdown', () => { if (canEdit()) select(item); });
+        el.addEventListener('contextmenu', e => {
+            if (!canEdit()) return;
+            e.preventDefault();
+            e.stopPropagation();
+            const current = FD.items.find(i => i.marker && i.marker.content === el) || item;
+            select(current);
+            showMenu(e.clientX, e.clientY, current, null);
+        });
+    }
+
+    /* ---------------- الحافظة ---------------- */
+    const CLIP_KEY = 'seen.freedraw.clipboard.v1';
+    let clip = null;
+    let pasteCount = 0;
+
+    function newId() { return 'free' + Date.now() + Math.random().toString(36).slice(2, 7); }
+
+    function serialize(item) {
+        const index = FD.items.indexOf(item);
+        const data = FD.exportState().freeDraw[index];
+        return data ? JSON.parse(JSON.stringify(data)) : null;
+    }
+
+    function readClip() {
+        if (clip) return clip;
+        try {
+            const stored = JSON.parse(localStorage.getItem(CLIP_KEY) || 'null');
+            if (stored && (stored.type === 'icon' || stored.type === 'text')) return stored;
+        } catch (_) { /* ignore */ }
+        return null;
+    }
+
+    function copy(item, silent) {
+        const data = serialize(item);
+        if (!data) return false;
+        clip = data;
+        pasteCount = 0;
+        try { localStorage.setItem(CLIP_KEY, JSON.stringify(data)); } catch (_) { /* ignore */ }
+        if (data.type === 'text' && navigator.clipboard && window.isSecureContext) {
+            navigator.clipboard.writeText(data.text || '').catch(() => {});
+        }
+        if (!silent) toast(data.type === 'text' ? 'تم نسخ النص' : 'تم نسخ الأيقونة', data.type === 'text' ? 'Text copied' : 'Icon copied');
+        return true;
+    }
+
+    function cut(item) {
+        if (!copy(item, true)) return;
+        pasteCount = -1; // أول لصق بعد القص يعود لنفس الموضع
+        FD.deleteItem(item);
+        toast('تم القص — استخدم Ctrl+V للصق', 'Cut — press Ctrl+V to paste');
+    }
+
+    function offsetLatLng(lat, lng, px) {
+        const map = FD.map || MAP.map;
+        const proj = map && map.getProjection && map.getProjection();
+        if (!proj || !px) return new google.maps.LatLng(lat, lng);
+        const scale = Math.pow(2, map.getZoom() || 0);
+        const p = proj.fromLatLngToPoint(new google.maps.LatLng(lat, lng));
+        return proj.fromPointToLatLng(new google.maps.Point(p.x + px / scale, p.y + px / scale));
+    }
+
+    function insert(data, position) {
+        // ينسخ كل خصائص العنصر المحفوظة (ومنها أي خصائص أضافتها إصدارات أخرى مثل خلفية الأيقونة)
+        const item = Object.assign({}, JSON.parse(JSON.stringify(data)), { id: newId(), type: data.type, position });
+        delete item.lat; delete item.lng;
+        if (data.type === 'icon') {
+            item.color = data.color || '#4285f4';
+            item.scale = data.scale || 1;
+        } else {
+            item.backgroundStyle = data.backgroundStyle || 'white';
+            item.textColor = data.textColor || '#000000';
+            item.fontSize = data.fontSize || 16;
+        }
+        if (data.type === 'icon') FD.createIconMarker(item); else FD.createTextMarker(item);
+        FD.items.push(item);
+        bus.emit('persist');
+        select(item);
+        return item;
+    }
+
+    function paste(atLatLng) {
+        const data = readClip();
+        if (!data) { toast('لا يوجد عنصر منسوخ', 'Nothing to paste'); return null; }
+        let position;
+        if (atLatLng) position = atLatLng;
+        else {
+            pasteCount += 1;
+            position = offsetLatLng(data.lat, data.lng, 22 * pasteCount);
+        }
+        const item = insert(data, position);
+        toast('تم اللصق', 'Pasted');
+        return item;
+    }
+
+    function duplicate(item) {
+        const data = serialize(item);
+        if (!data) return null;
+        const created = insert(data, offsetLatLng(data.lat, data.lng, 22));
+        toast('تم التكرار', 'Duplicated');
+        return created;
+    }
+
+    function removeItem(item) {
+        FD.deleteItem(item);
+    }
+
+    /* ---------------- الاختصارات ---------------- */
+    const TEXT_INPUTS = ['text', 'search', 'email', 'url', 'tel', 'password', 'number', 'date', 'time', 'datetime-local', 'month', 'week', ''];
+    function isTyping(el) {
+        if (!el || !el.closest) return false;
+        const editor = el.closest('input, textarea, select, [contenteditable=""], [contenteditable="true"], [role="textbox"]');
+        if (!editor) return false;
+        if (editor.matches('input')) return TEXT_INPUTS.includes((editor.getAttribute('type') || '').toLowerCase());
+        return true;
+    }
+
+    function onKeyDown(e) {
+        if (!FD.map || !canEdit() || e.altKey) return;
+        if (isTyping(e.target) || isTyping(document.activeElement)) return;
+        if (pickerOpen()) return;
+        const mod = e.ctrlKey || e.metaKey;
+        const code = e.code || '';
+        const key = (e.key || '').toLowerCase();
+        const is = (letter) => code === 'Key' + letter.toUpperCase() || key === letter;
+        const pageSelection = String(window.getSelection ? window.getSelection() : '').trim();
+
+        if (mod && !e.shiftKey && is('c')) {
+            if (!selected || pageSelection) return;
+            e.preventDefault(); e.stopImmediatePropagation(); copy(selected);
+        } else if (mod && !e.shiftKey && is('x')) {
+            if (!selected || pageSelection) return;
+            e.preventDefault(); e.stopImmediatePropagation(); cut(selected);
+        } else if (mod && !e.shiftKey && is('v')) {
+            if (!readClip()) return;
+            e.preventDefault(); e.stopImmediatePropagation(); paste(null);
+        } else if (mod && !e.shiftKey && is('d')) {
+            if (!selected) return;
+            e.preventDefault(); e.stopImmediatePropagation(); duplicate(selected);
+        } else if (!mod && (key === 'delete' || code === 'Delete')) {
+            if (!selected) return;
+            e.preventDefault(); e.stopImmediatePropagation(); removeItem(selected);
+        } else if (key === 'escape') {
+            hideMenu(); clearSelection();
+        }
+    }
+    window.addEventListener('keydown', onKeyDown, true);
+
+    /* ---------------- القائمة اليمنى ---------------- */
+    let menu = null;
+    function hideMenu() { if (menu) { menu.remove(); menu = null; } }
+
+    function showMenu(x, y, item, latLng) {
+        hideMenu();
+        const hasClip = !!readClip();
+        const entries = item ? [
+            ['edit', 'edit', 'تحرير', 'Edit', '', () => FD.openEditCard(item)],
+            ['copy', 'content_copy', 'نسخ', 'Copy', 'Ctrl+C', () => copy(item)],
+            ['cut', 'content_cut', 'قص', 'Cut', 'Ctrl+X', () => cut(item)],
+            ['paste', 'content_paste', 'لصق', 'Paste', 'Ctrl+V', () => paste(null), !hasClip],
+            ['duplicate', 'library_add', 'تكرار', 'Duplicate', 'Ctrl+D', () => duplicate(item)],
+            ['sep'],
+            ['delete', 'delete', 'حذف', 'Delete', 'Del', () => removeItem(item), false, true]
+        ] : [
+            ['paste-here', 'content_paste', 'لصق هنا', 'Paste here', 'Ctrl+V', () => paste(latLng), !hasClip]
+        ];
+        menu = document.createElement('div');
+        menu.className = 'seen-fd-menu';
+        menu.setAttribute('role', 'menu');
+        menu.dir = dir();
+        entries.forEach(([id, icon, ar, en, shortcut, action, disabled, danger]) => {
+            if (id === 'sep') { menu.appendChild(Object.assign(document.createElement('div'), { className: 'seen-fd-menu-sep' })); return; }
+            const b = document.createElement('button');
+            b.type = 'button';
+            b.setAttribute('role', 'menuitem');
+            b.dataset.action = id;
+            b.className = 'seen-fd-menu-item' + (danger ? ' is-danger' : '');
+            b.disabled = !!disabled;
+            b.innerHTML = `<span class="material-icons" aria-hidden="true">${icon}</span><span class="seen-fd-menu-label">${esc(L(ar, en))}</span>` +
+                (shortcut ? `<kbd dir="ltr">${shortcut}</kbd>` : '');
+            b.addEventListener('click', ev => { ev.stopPropagation(); hideMenu(); action(); });
+            menu.appendChild(b);
+        });
+        document.body.appendChild(menu);
+        const r = menu.getBoundingClientRect();
+        menu.style.left = Math.max(8, Math.min(x, innerWidth - r.width - 8)) + 'px';
+        menu.style.top = Math.max(8, Math.min(y, innerHeight - r.height - 8)) + 'px';
+        menu.querySelector('button:not(:disabled)')?.focus({ preventScroll: true });
+    }
+    document.addEventListener('pointerdown', e => { if (menu && !menu.contains(e.target)) hideMenu(); }, true);
+    window.addEventListener('resize', hideMenu);
+    window.addEventListener('blur', hideMenu);
+    // لا تظهر علامة التحديد داخل الصور المصدّرة
+    document.addEventListener('click', e => { if (e.target.closest && e.target.closest('#map-export-capture')) { hideMenu(); clearSelection(); } }, true);
+
+    bus.on('map:ready', map => {
+        map.addListener('click', () => { hideMenu(); clearSelection(); });
+        map.addListener('dragstart', hideMenu);
+        map.addListener('contextmenu', e => {
+            if (!canEdit() || !readClip()) return;
+            if (MAP.modeAdd || MAP.modeRouteAdd || MAP.modePolygonAdd || (typeof POLYGONS !== 'undefined' && POLYGONS.isEditing) || (typeof MEASURE !== 'undefined' && MEASURE.isActive)) return;
+            const ev = e.domEvent;
+            if (!ev || ev.clientX === undefined) return;
+            ev.preventDefault && ev.preventDefault();
+            showMenu(ev.clientX, ev.clientY, null, e.latLng);
+        });
+    });
+
+    /* ---------------- بطاقة التحرير: خيارات إضافية ---------------- */
+    FD.attachEditCardEvents = function (item) {
+        orig.attachEditCardEvents.call(this, item);
+        try { enhanceCard(item); } catch (error) { console.error('SEEN edit card enhancement failed', error); }
+    };
+
+    function enhanceCard(item) {
+        const card = document.querySelector('.free-draw-edit-card');
+        if (!card || card.dataset.seenEnhanced) return;
+        card.dataset.seenEnhanced = '1';
+        const body = card.children[1];
+        if (!body) return;
+        const box = document.createElement('div');
+        box.className = 'seen-fd-card-extra';
+        const ref = item.type === 'icon' ? Icons.parse(item.iconName) : null;
+        let variant = ref ? ref.variant : null;
+
+        if (item.type === 'icon') {
+            if (ref) {
+                const preview = body.querySelector('i.material-icons');
+                if (preview) {
+                    const holder = document.createElement('span');
+                    holder.className = 'seen-fd-card-preview';
+                    holder.innerHTML = Icons.svg(ref.id, ref.variant, item.color, 40);
+                    preview.replaceWith(holder);
+                }
+            }
+            box.innerHTML =
+                (ref ? `<div class="seen-fd-field"><label>${esc(L('نمط الأيقونة', 'Icon style'))}</label>
+                    <div class="seen-fd-seg" role="radiogroup">
+                      <button type="button" data-variant="filled" role="radio">${Icons.svg(ref.id, 'filled', '#1f2937', 26)}<span>${esc(L('ممتلئة', 'Filled'))}</span></button>
+                      <button type="button" data-variant="outline" role="radio">${Icons.svg(ref.id, 'outline', '#1f2937', 26)}<span>${esc(L('مفرغة', 'Outline'))}</span></button>
+                    </div></div>
+                  <div class="seen-fd-field"><label class="seen-fd-check"><input type="checkbox" id="seen-icon-bg" ${item.bg !== false ? 'checked' : ''}> ${esc(L('خلفية مربعة فاتحة', 'Light square background'))}</label></div>` : '') +
+                `<div class="seen-fd-field"><label>${esc(L('التدوير', 'Rotation'))} <span id="seen-icon-rot-val" dir="ltr">${Number(item.rotation) || 0}°</span></label>
+                   <input id="seen-icon-rot" type="range" min="0" max="359" step="1" value="${Number(item.rotation) || 0}"></div>`;
+            const seg = box.querySelectorAll('[data-variant]');
+            const paintSeg = () => seg.forEach(b => { const on = b.dataset.variant === variant; b.classList.toggle('is-on', on); b.setAttribute('aria-checked', on ? 'true' : 'false'); });
+            seg.forEach(b => b.addEventListener('click', () => { variant = b.dataset.variant; paintSeg(); }));
+            paintSeg();
+            const rot = box.querySelector('#seen-icon-rot');
+            rot.addEventListener('input', () => { box.querySelector('#seen-icon-rot-val').textContent = rot.value + '°'; });
+        } else {
+            const op = Math.round((Number(item.opacity) > 0 ? Number(item.opacity) : 1) * 100);
+            const al = item.align || '';
+            box.innerHTML =
+                `<div class="seen-fd-field"><label>${esc(L('الشفافية', 'Opacity'))} <span id="seen-text-op-val" dir="ltr">${op}%</span></label>
+                   <input id="seen-text-op" type="range" min="10" max="100" step="5" value="${op}"></div>
+                 <div class="seen-fd-field"><label>${esc(L('المحاذاة', 'Alignment'))}</label>
+                   <div class="seen-fd-seg seen-fd-seg--align" role="radiogroup">
+                     <button type="button" data-align="right" role="radio" title="${esc(L('يمين', 'Right'))}"><span class="material-icons">format_align_right</span></button>
+                     <button type="button" data-align="center" role="radio" title="${esc(L('وسط', 'Center'))}"><span class="material-icons">format_align_center</span></button>
+                     <button type="button" data-align="left" role="radio" title="${esc(L('يسار', 'Left'))}"><span class="material-icons">format_align_left</span></button>
+                   </div></div>`;
+            let align = al;
+            const segs = box.querySelectorAll('[data-align]');
+            const paint = () => segs.forEach(b => { const on = b.dataset.align === align; b.classList.toggle('is-on', on); b.setAttribute('aria-checked', on ? 'true' : 'false'); });
+            segs.forEach(b => b.addEventListener('click', () => { align = align === b.dataset.align ? '' : b.dataset.align; paint(); }));
+            paint();
+            const opIn = box.querySelector('#seen-text-op');
+            opIn.addEventListener('input', () => { box.querySelector('#seen-text-op-val').textContent = opIn.value + '%'; });
+            box.dataset.alignGetter = '1';
+            box._getAlign = () => align;
+        }
+
+        const actions = document.createElement('div');
+        actions.className = 'seen-fd-card-actions';
+        actions.innerHTML =
+            `<button type="button" data-act="copy"><span class="material-icons">content_copy</span>${esc(L('نسخ', 'Copy'))}</button>` +
+            `<button type="button" data-act="duplicate"><span class="material-icons">library_add</span>${esc(L('تكرار', 'Duplicate'))}</button>`;
+        actions.querySelector('[data-act="copy"]').addEventListener('click', () => copy(item));
+        actions.querySelector('[data-act="duplicate"]').addEventListener('click', () => { UI.forceCloseSharedInfoCard(); duplicate(item); });
+        // الإصدار الأحدث يحتوي زر "نسخ الأيقونة" (نسخة بنقرة على الخريطة) — يبقى كما هو
+        if (card.querySelector('#duplicate-icon-btn')) actions.querySelector('[data-act="duplicate"]').remove();
+        box.appendChild(actions);
+        body.appendChild(box);
+
+        // يُنفَّذ قبل زر الحفظ الأصلي (مرحلة الالتقاط) ليحفظ الحقول الجديدة ضمن نفس خطوة التراجع
+        card.addEventListener('click', e => {
+            if (!e.target.closest || !e.target.closest('#save-btn')) return;
+            if (item.type === 'icon') {
+                const rot = box.querySelector('#seen-icon-rot');
+                const v = rot ? parseInt(rot.value, 10) || 0 : 0;
+                if (v) item.rotation = v; else delete item.rotation;
+                if (ref) {
+                    item.iconName = Icons.ref(ref.id, variant);
+                    item.bg = !!box.querySelector('#seen-icon-bg')?.checked;
+                }
+            } else {
+                const opIn = box.querySelector('#seen-text-op');
+                const op = opIn ? parseInt(opIn.value, 10) / 100 : 1;
+                if (op < 1) item.opacity = Math.max(.1, op); else delete item.opacity;
+                const align = box._getAlign ? box._getAlign() : '';
+                if (align) item.align = align; else delete item.align;
+            }
+        }, true);
+    }
+
+    /* ---------------- مكتبة الأيقونات (واجهة PowerPoint) ---------------- */
+    class SeenIconPicker {
+        constructor(legacy) {
+            this.legacy = legacy;
+            this.cb = null;
+            this.category = 'all';
+            this.selection = null;
+            this.root = null;
+        }
+
+        build() {
+            const root = document.createElement('div');
+            root.className = 'seen-ip-overlay';
+            root.hidden = true;
+            root.innerHTML = `
+              <div class="seen-ip-dialog" role="dialog" aria-modal="true" aria-labelledby="seen-ip-title">
+                <div class="seen-ip-head">
+                  <h2 id="seen-ip-title"></h2>
+                  <button type="button" class="seen-ip-close" data-close><span class="material-icons" aria-hidden="true">close</span></button>
+                </div>
+                <div class="seen-ip-search"><span class="material-icons" aria-hidden="true">search</span><input type="search" autocomplete="off" spellcheck="false"></div>
+                <div class="seen-ip-tabs" role="tablist"></div>
+                <div class="seen-ip-body" tabindex="-1"></div>
+                <div class="seen-ip-foot">
+                  <div class="seen-ip-status" aria-live="polite"></div>
+                  <button type="button" class="seen-ip-legacy"></button>
+                  <button type="button" class="seen-ip-btn" data-close></button>
+                  <button type="button" class="seen-ip-btn seen-ip-insert" disabled></button>
+                </div>
+              </div>`;
+            document.body.appendChild(root);
+            this.root = root;
+            this.dialog = root.querySelector('.seen-ip-dialog');
+            this.search = root.querySelector('input');
+            this.tabs = root.querySelector('.seen-ip-tabs');
+            this.body = root.querySelector('.seen-ip-body');
+            this.status = root.querySelector('.seen-ip-status');
+            this.insertBtn = root.querySelector('.seen-ip-insert');
+            this.legacyBtn = root.querySelector('.seen-ip-legacy');
+
+            root.addEventListener('click', e => { if (e.target === root || e.target.closest('[data-close]')) this.hide(); });
+            let timer = null;
+            this.search.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(() => this.renderGrid(), 90); });
+            this.insertBtn.addEventListener('click', () => this.commit());
+            this.legacyBtn.addEventListener('click', () => {
+                const cb = this.cb;
+                this.hide();
+                if (this.legacy && cb) this.legacy.show(cb);
+            });
+            this.body.addEventListener('click', e => {
+                const tile = e.target.closest('.seen-ip-tile');
+                if (tile) this.pick(tile.dataset.id, tile.dataset.variant);
+            });
+            this.body.addEventListener('dblclick', e => {
+                const tile = e.target.closest('.seen-ip-tile');
+                if (tile) { this.pick(tile.dataset.id, tile.dataset.variant); this.commit(); }
+            });
+            this.body.addEventListener('pointerover', e => {
+                const tile = e.target.closest('.seen-ip-tile');
+                if (tile) this.describe(tile.dataset.id, tile.dataset.variant);
+                else if (this.selection) this.describe(this.selection.id, this.selection.variant);
+            });
+            root.addEventListener('keydown', e => {
+                if (e.key === 'Escape') { e.preventDefault(); this.hide(); }
+                else if (e.key === 'Enter' && this.selection && e.target !== this.search && !e.target.closest('.seen-ip-tile')) { e.preventDefault(); this.commit(); }
+                else if (e.key === 'Enter' && e.target.closest && e.target.closest('.seen-ip-tile')) {
+                    e.preventDefault();
+                    const t = e.target.closest('.seen-ip-tile');
+                    this.pick(t.dataset.id, t.dataset.variant); this.commit();
+                }
+            });
+        }
+
+        texts() {
+            this.root.dir = dir();
+            this.root.querySelector('#seen-ip-title').textContent = L('إدراج أيقونات', 'Insert Icons');
+            this.search.placeholder = L('ابحث عن أيقونة (عربي أو English)', 'Search icons (English or Arabic)');
+            this.search.setAttribute('aria-label', this.search.placeholder);
+            this.root.querySelector('.seen-ip-close').setAttribute('aria-label', L('إغلاق', 'Close'));
+            this.root.querySelector('.seen-ip-foot [data-close]').textContent = L('إلغاء', 'Cancel');
+            this.legacyBtn.textContent = L('الأيقونات السابقة', 'Previous icons');
+            this.legacyBtn.title = L('فتح مكتبة أيقونات Google السابقة', 'Open the previous Google icon library');
+            this.tabs.innerHTML = '';
+            const cats = [{ id: 'all', ar: 'الكل', en: 'All' }, ...Icons.categories];
+            cats.forEach(c => {
+                const b = document.createElement('button');
+                b.type = 'button';
+                b.setAttribute('role', 'tab');
+                b.dataset.cat = c.id;
+                b.textContent = L(c.ar, c.en);
+                b.addEventListener('click', () => { this.category = c.id; this.paintTabs(); this.renderGrid(); this.body.scrollTop = 0; });
+                this.tabs.appendChild(b);
+            });
+            this.paintTabs();
+            this.paintInsert();
+        }
+
+        paintTabs() {
+            this.tabs.querySelectorAll('[data-cat]').forEach(b => {
+                const on = b.dataset.cat === this.category;
+                b.classList.toggle('is-on', on);
+                b.setAttribute('aria-selected', on ? 'true' : 'false');
+            });
+        }
+
+        paintInsert() {
+            this.insertBtn.disabled = !this.selection;
+            this.insertBtn.textContent = L('إدراج', 'Insert');
+        }
+
+        tileHTML(id, variant) {
+            const icon = Icons.icons[id];
+            const name = L(icon.ar, icon.en) + ' — ' + (variant === 'outline' ? L('مفرغة', 'Outline') : L('ممتلئة', 'Filled'));
+            const on = this.selection && this.selection.id === id && this.selection.variant === variant;
+            return `<button type="button" class="seen-ip-tile${on ? ' is-on' : ''}" data-id="${id}" data-variant="${variant}" title="${esc(name)}" aria-label="${esc(name)}" aria-pressed="${on}">` +
+                Icons.svg(id, variant, '#1f2937', 44) + '<span class="seen-ip-check material-icons" aria-hidden="true">check</span></button>';
+        }
+
+        pairHTML(id) {
+            const icon = Icons.icons[id];
+            return `<div class="seen-ip-pair" data-id="${id}">${this.tileHTML(id, 'filled')}${this.tileHTML(id, 'outline')}` +
+                `<div class="seen-ip-name">${esc(L(icon.ar, icon.en))}</div></div>`;
+        }
+
+        renderGrid() {
+            const q = this.search.value;
+            let html = '';
+            if (this.category === 'all' && !q.trim()) {
+                Icons.categories.forEach(c => {
+                    const ids = Icons.search('', c.id);
+                    html += `<section class="seen-ip-section"><h3>${esc(L(c.ar, c.en))} <small dir="ltr">${ids.length}</small></h3><div class="seen-ip-grid">${ids.map(id => this.pairHTML(id)).join('')}</div></section>`;
+                });
+            } else {
+                const ids = Icons.search(q, this.category);
+                html = ids.length
+                    ? `<div class="seen-ip-grid">${ids.map(id => this.pairHTML(id)).join('')}</div>`
+                    : `<div class="seen-ip-empty"><span class="material-icons" aria-hidden="true">search_off</span>${esc(L('لا توجد نتائج مطابقة', 'No matching icons'))}</div>`;
+            }
+            this.body.innerHTML = html;
+            if (this.selection) this.describe(this.selection.id, this.selection.variant); else this.status.textContent = '';
+        }
+
+        describe(id, variant) {
+            const icon = Icons.icons[id];
+            if (!icon) return;
+            this.status.textContent = L(icon.ar, icon.en) + ' · ' + (variant === 'outline' ? L('مفرغة', 'Outline') : L('ممتلئة', 'Filled'));
+        }
+
+        pick(id, variant) {
+            this.selection = { id, variant };
+            this.body.querySelectorAll('.seen-ip-tile.is-on').forEach(t => { t.classList.remove('is-on'); t.setAttribute('aria-pressed', 'false'); });
+            const t = this.body.querySelector(`.seen-ip-tile[data-id="${id}"][data-variant="${variant}"]`);
+            if (t) { t.classList.add('is-on'); t.setAttribute('aria-pressed', 'true'); }
+            this.describe(id, variant);
+            this.paintInsert();
+        }
+
+        commit() {
+            if (!this.selection) return;
+            const cb = this.cb;
+            const ref = Icons.ref(this.selection.id, this.selection.variant);
+            this.hide();
+            if (cb) cb(ref);
+        }
+
+        show(cb) {
+            if (!this.root) this.build();
+            this.cb = cb;
+            this.selection = null;
+            this.search.value = '';
+            this.category = 'all';
+            this.texts();
+            this.renderGrid();
+            this.root.hidden = false;
+            this.previousFocus = document.activeElement;
+            setTimeout(() => this.search.focus({ preventScroll: true }), 30);
+        }
+
+        hide() {
+            if (!this.root || this.root.hidden) return;
+            this.root.hidden = true;
+            this.cb = null;
+            if (this.previousFocus && this.previousFocus.focus) { try { this.previousFocus.focus({ preventScroll: true }); } catch (_) { /* ignore */ } }
+        }
+
+        get isOpen() { return !!this.root && !this.root.hidden; }
+    }
+
+    const picker = new SeenIconPicker(FD.iconPicker);
+    FD.legacyIconPicker = FD.iconPicker;
+    FD.iconPicker = picker;
+    function pickerOpen() {
+        return picker.isOpen || (FD.legacyIconPicker && FD.legacyIconPicker.modal && FD.legacyIconPicker.modal.style.display === 'flex');
+    }
+
+    // تحديث أسماء الأيقونات عند تبديل اللغة
+    document.addEventListener('seen:languagechange', () => {
+        FD.items.forEach(i => { if (i.type === 'icon' && Icons.parse(i.iconName)) decorateIcon(i); });
+        if (picker.isOpen) { picker.texts(); picker.renderGrid(); }
+        hideMenu();
+    });
+
+    // واجهة برمجية للاختبار والتكامل
+    window.SeenFreeDraw = {
+        select, clearSelection, copy, cut, paste, duplicate, remove: removeItem,
+        get selected() { return selected; },
+        get clipboard() { return readClip(); },
+        picker
+    };
+})();
