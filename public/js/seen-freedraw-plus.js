@@ -248,13 +248,30 @@
         const z = map && map.getZoom ? Number(map.getZoom()) : NaN;
         return Number.isFinite(z) ? z : null;
     }
+    // الأوضاع: (بدون sizeMode) = يصغر عند التصغير فقط [الافتراضي]، 'fixed' = ثابت على الشاشة، 'map' = متناسب مع الخريطة.
+    // الوضع الافتراضي يستخدم منحنى تصغير الأيقونات نفسه (2^(0.65·Δzoom)) لتصغر النصوص والأيقونات بتناسق واحد،
+    // ولا يتجاوز النص أبدًا الحجم الذي حدده المستخدم عند التكبير.
+    const ICON_ZOOM_CURVE = 0.65; // نفس الأس في FREE_DRAW.iconPixelSize
+    const TEXT_MIN_ADAPTIVE_PX = 10;
+    let viewRefZoom = null; // مستوى التكبير المحفوظ مع المشروع/الرابط: مرجع النصوص القديمة التي لا تحمل refZoom
+    function textRefZoom(item) {
+        const ref = Number(item.refZoom);
+        if (Number.isFinite(ref)) return ref;
+        if (Number.isFinite(viewRefZoom)) return viewRefZoom;
+        if (!Number.isFinite(item._autoRef)) { const z = currentZoom(); if (z !== null) item._autoRef = z; }
+        return item._autoRef;
+    }
     function textDisplayPx(item) {
         const base = Number(item.fontSize) || 16;
-        if (item.sizeMode !== 'map') return base;
-        const z = currentZoom(), ref = Number(item.refZoom);
+        if (item.sizeMode === 'fixed') return base;
+        const z = currentZoom(), ref = textRefZoom(item);
         if (z === null || !Number.isFinite(ref)) return base;
-        const px = base * Math.pow(2, z - ref);
-        return Math.max(Math.min(TEXT_MIN_PX, base), Math.min(px, Math.min(base * TEXT_MAX_FACTOR, TEXT_MAX_PX)));
+        if (item.sizeMode === 'map') {
+            const px = base * Math.pow(2, z - ref);
+            return Math.max(Math.min(TEXT_MIN_PX, base), Math.min(px, Math.min(base * TEXT_MAX_FACTOR, TEXT_MAX_PX)));
+        }
+        if (z >= ref) return base;
+        return Math.max(Math.min(TEXT_MIN_ADAPTIVE_PX, base), base * Math.pow(2, (z - ref) * ICON_ZOOM_CURVE));
     }
     const scalePx = (value, r) => String(value || '').replace(/(-?\d*\.?\d+)px/g, (m, v) => (Math.round(parseFloat(v) * r * 100) / 100) + 'px');
     function applyTextSize(item, el) {
@@ -263,7 +280,7 @@
         el.style.textSizeAdjust = '100%';
         const base = Number(item.fontSize) || 16;
         const px = textDisplayPx(item);
-        el.dataset.seenTextSize = item.sizeMode === 'map' ? 'map' : 'fixed';
+        el.dataset.seenTextSize = item.sizeMode === 'map' || item.sizeMode === 'fixed' ? item.sizeMode : 'adaptive';
         if (px === base) return;
         const r = px / base;
         // تُطبَّق النسبة على القيم الأصلية التي أعادت ضبطها applyTextBackgroundStyle للتو، فلا تتراكم
@@ -271,15 +288,29 @@
         ['padding', 'borderRadius', 'maxWidth', 'borderWidth'].forEach(k => { if (el.style[k]) el.style[k] = scalePx(el.style[k], r); });
     }
     function refreshMapSizedTexts() {
-        FD.items.forEach(i => { if (i.type === 'text' && i.sizeMode === 'map' && i.marker && i.marker.content) FD.applyTextBackgroundStyle(i.marker.content, i); });
+        FD.items.forEach(i => { if (i.type === 'text' && i.sizeMode !== 'fixed' && i.marker && i.marker.content) FD.applyTextBackgroundStyle(i.marker.content, i); });
     }
     bus.on('map:zoom', refreshMapSizedTexts);
+    if (typeof STATE !== 'undefined' && typeof STATE.applyState === 'function') {
+        const origApplyState = STATE.applyState;
+        STATE.applyState = function (state) {
+            const z = Number(state && state.map && state.map.z);
+            if (Number.isFinite(z)) viewRefZoom = z; // لقطات التراجع لا تحمل map فيبقى المرجع كما هو
+            return origApplyState.apply(this, arguments);
+        };
+    }
     FD.exportState = function () {
         const result = orig.exportState.call(this);
         (result.freeDraw || []).forEach((data, i) => {
             const item = this.items[i];
             if (!item || item.id !== data.id) return;
             (EXTRA_FIELDS[item.type] || []).forEach(k => { if (item[k] !== undefined) data[k] = item[k]; });
+            // نص بلا مرجع تكبير (من مشروع قديم): يُحفظ المرجع الفعلي المستخدم في العرض حتى يظهر
+            // بالحجم نفسه في الرابط المشترك والمشروع المحفوظ مهما كان مستوى التكبير عند المشاركة
+            if (item.type === 'text' && item.sizeMode !== 'fixed' && data.refZoom === undefined) {
+                const ref = textRefZoom(item);
+                if (Number.isFinite(ref)) data.refZoom = Math.round(ref * 100) / 100;
+            }
         });
         return result;
     };
@@ -696,6 +727,7 @@
                    </div></div>` +
                  `<div class="seen-fd-field"><label>${esc(L('حجم النص على الخريطة', 'Text size on the map'))}</label>
                    <div class="seen-fd-seg seen-fd-seg--size" role="radiogroup">
+                     <button type="button" data-size-mode="adaptive" role="radio">${esc(L('يصغر عند التصغير', 'Shrinks when zoomed out'))}</button>
                      <button type="button" data-size-mode="fixed" role="radio">${esc(L('ثابت على الشاشة', 'Fixed on screen'))}</button>
                      <button type="button" data-size-mode="map" role="radio">${esc(L('متناسب مع الخريطة', 'Scales with map'))}</button>
                    </div>
@@ -710,14 +742,16 @@
             box.dataset.alignGetter = '1';
             box._getAlign = () => align;
             box._getRotation = wireRotationField(box, 'text', item);
-            let sizeMode = item.sizeMode === 'map' ? 'map' : 'fixed';
+            let sizeMode = item.sizeMode === 'map' || item.sizeMode === 'fixed' ? item.sizeMode : 'adaptive';
             const sizeSegs = box.querySelectorAll('button[data-size-mode]');
             const hint = box.querySelector('[data-size-hint]');
             const paintSize = () => {
                 sizeSegs.forEach(b => { const on = b.dataset.sizeMode === sizeMode; b.classList.toggle('is-on', on); b.setAttribute('aria-checked', on ? 'true' : 'false'); });
                 hint.textContent = sizeMode === 'map'
                     ? L('يكبر ويصغر مع الخريطة (الحجم المحدد يطابق مستوى التكبير الحالي)', 'Grows and shrinks with the map (the chosen size matches the current zoom)')
-                    : L('يبقى بنفس الحجم على الشاشة عند التكبير والتصغير (افتراضي)', 'Keeps the same on-screen size at any zoom (default)');
+                    : sizeMode === 'fixed'
+                        ? L('يبقى بنفس الحجم على الشاشة عند التكبير والتصغير', 'Keeps the same on-screen size at any zoom')
+                        : L('افتراضي: يصغر تدريجيًا عند التصغير مثل الأيقونات، ولا يتجاوز الحجم المحدد عند التكبير', 'Default: shrinks gradually when zooming out, like icons, and never exceeds the chosen size when zooming in');
             };
             sizeSegs.forEach(b => b.addEventListener('click', () => { sizeMode = b.dataset.sizeMode; paintSize(); }));
             paintSize();
@@ -751,17 +785,19 @@
                 if (op < 1) item.opacity = Math.max(.1, op); else delete item.opacity;
                 const align = box._getAlign ? box._getAlign() : '';
                 if (align) item.align = align; else delete item.align;
-                const mode = box._getSizeMode ? box._getSizeMode() : 'fixed';
+                const mode = box._getSizeMode ? box._getSizeMode() : 'adaptive';
                 const sizeIn = card.querySelector('#text-size');
                 const newSize = sizeIn ? parseInt(sizeIn.value, 10) : item.fontSize;
-                if (mode === 'map') {
+                const prevMode = item.sizeMode === 'map' || item.sizeMode === 'fixed' ? item.sizeMode : 'adaptive';
+                if (mode === 'fixed') { item.sizeMode = 'fixed'; delete item.refZoom; }
+                else {
                     const z = currentZoom();
-                    // الحجم المحدد يُعتمد عند مستوى التكبير الحالي عند التفعيل أو تغيير الحجم فقط
-                    if (item.sizeMode !== 'map' || newSize !== Number(item.fontSize) || !Number.isFinite(Number(item.refZoom))) {
+                    // الحجم المحدد يُعتمد عند مستوى التكبير الحالي عند تغيير الوضع أو الحجم، أو إذا لم يكن له مرجع بعد
+                    if (prevMode !== mode || newSize !== Number(item.fontSize) || !Number.isFinite(Number(item.refZoom))) {
                         if (z !== null) item.refZoom = Math.round(z * 100) / 100;
                     }
-                    item.sizeMode = 'map';
-                } else { delete item.sizeMode; delete item.refZoom; }
+                    if (mode === 'map') item.sizeMode = 'map'; else delete item.sizeMode;
+                }
             }
         }, true);
     }

@@ -49,6 +49,6 @@ test('free-draw text: placeholder flow and size modes are wired', () => {
     assert.match(src, /text: '', backgroundStyle: 'white'/);          // new text starts empty
     assert.match(src, /input\.placeholder = String\(I18n\.t\('defaults\.new_text'\)\)/);
     assert.match(src, /function discardDraft/);
-    assert.match(src, /item\.sizeMode !== 'map'\) return base/);      // fixed is the default
+    assert.match(src, /if \(z >= ref\) return base;/);                 // adaptive default never exceeds chosen size
     assert.match(src, /'sizeMode', 'refZoom'/);                      // saved with the project
 });
