@@ -27,7 +27,7 @@
 
     const DEFAULT_SEEN_COLOR = '#1f2937';
     const SEEN_BASE_SIZE = 32;
-    const EXTRA_FIELDS = { icon: ['rotation', 'bg'], text: ['opacity', 'align', 'rotation'] };
+    const EXTRA_FIELDS = { icon: ['rotation', 'bg'], text: ['opacity', 'align', 'rotation', 'sizeMode', 'refZoom'] };
     const canEdit = () => !MAP.shareMode && MAP.editMode;
 
     /* ---------------- عرض الأيقونات ---------------- */
@@ -229,8 +229,51 @@
     }
     FD.applyTextBackgroundStyle = function (element, item) {
         orig.applyTextBackgroundStyle.call(this, element, item);
+        applyTextSize(item, element);
         decorateText(item, element);
     };
+
+    /* ---------------- حجم النص ---------------- */
+    // النص يُعرض داخل AdvancedMarkerElement، أي بوحدة بكسل الشاشة (CSS px) وليس بوحدات الخريطة؛
+    // Google ترسم العلامة مواجهة للشاشة دائمًا، فلا يتأثر حجمها أو شكلها بالتكبير أو الميل (Tilt) أو الاتجاه (Heading).
+    // الوضع الثابت (الافتراضي): حجم ثابت = fontSize بالبكسل.
+    // الوضع المتناسب: fontSize هو الحجم عند مستوى التكبير refZoom الذي حُدِّد عنده، ويتضاعف/ينتصف مع كل مستوى
+    // كما تتضاعف الخريطة نفسها (2^Δzoom)، ضمن حدود تمنع اختفاءه أو تضخمه. يُحسب مرة واحدة من القيم المحفوظة
+    // (لا تراكم لمعاملات تكبير).
+    const TEXT_MIN_PX = 8;
+    const TEXT_MAX_FACTOR = 4;
+    const TEXT_MAX_PX = 120;
+    function currentZoom() {
+        const map = FD.map || MAP.map;
+        const z = map && map.getZoom ? Number(map.getZoom()) : NaN;
+        return Number.isFinite(z) ? z : null;
+    }
+    function textDisplayPx(item) {
+        const base = Number(item.fontSize) || 16;
+        if (item.sizeMode !== 'map') return base;
+        const z = currentZoom(), ref = Number(item.refZoom);
+        if (z === null || !Number.isFinite(ref)) return base;
+        const px = base * Math.pow(2, z - ref);
+        return Math.max(Math.min(TEXT_MIN_PX, base), Math.min(px, Math.min(base * TEXT_MAX_FACTOR, TEXT_MAX_PX)));
+    }
+    const scalePx = (value, r) => String(value || '').replace(/(-?\d*\.?\d+)px/g, (m, v) => (Math.round(parseFloat(v) * r * 100) / 100) + 'px');
+    function applyTextSize(item, el) {
+        // منع تضخيم النص تلقائيًا في متصفحات الجوال (Text autosizing / text-size-adjust)
+        el.style.webkitTextSizeAdjust = '100%';
+        el.style.textSizeAdjust = '100%';
+        const base = Number(item.fontSize) || 16;
+        const px = textDisplayPx(item);
+        el.dataset.seenTextSize = item.sizeMode === 'map' ? 'map' : 'fixed';
+        if (px === base) return;
+        const r = px / base;
+        // تُطبَّق النسبة على القيم الأصلية التي أعادت ضبطها applyTextBackgroundStyle للتو، فلا تتراكم
+        el.style.fontSize = (Math.round(px * 100) / 100) + 'px';
+        ['padding', 'borderRadius', 'maxWidth', 'borderWidth'].forEach(k => { if (el.style[k]) el.style[k] = scalePx(el.style[k], r); });
+    }
+    function refreshMapSizedTexts() {
+        FD.items.forEach(i => { if (i.type === 'text' && i.sizeMode === 'map' && i.marker && i.marker.content) FD.applyTextBackgroundStyle(i.marker.content, i); });
+    }
+    bus.on('map:zoom', refreshMapSizedTexts);
     FD.exportState = function () {
         const result = orig.exportState.call(this);
         (result.freeDraw || []).forEach((data, i) => {
@@ -268,6 +311,23 @@
             select(item);
         });
     };
+
+    // إضافة نص: «نص جديد» عبارة إرشادية فقط (placeholder) وليست محتوى. العنصر يبقى مسودة غير محفوظة
+    // حتى يُحفظ بمحتوى فعلي؛ الإلغاء أو الإغلاق أو الحفظ دون محتوى لا يضيف أي عنصر إلى الخريطة أو المشروع.
+    FD.addText = function (latLng) {
+        const item = { id: newId(), type: 'text', position: latLng, text: '', backgroundStyle: 'white', textColor: '#000000', fontSize: 16, _draft: true };
+        this.createTextMarker(item);
+        MAP.modeFreeDraw = false;
+        UI.setActiveMode('default');
+        if (canEdit()) this.openEditCard(item);
+        else discardDraft(item);
+    };
+    function discardDraft(item) {
+        if (!item || !item._draft) return;
+        if (item.marker) item.marker.map = null;
+        FD.items = FD.items.filter(i => i !== item);
+        if (selected === item) selected = null;
+    }
 
     /* ---------------- التحديد ---------------- */
     let selected = null;
@@ -499,6 +559,49 @@
         try { enhanceCard(item); } catch (error) { console.error('SEEN edit card enhancement failed', error); }
     };
 
+    function prepareTextInput(card, item) {
+        const input = card.querySelector('#text-content');
+        if (!input) return;
+        input.placeholder = String(I18n.t('defaults.new_text'));
+        input.setAttribute('aria-label', input.placeholder);
+        input.dir = 'auto';
+        if (item._draft) {
+            input.value = '';
+            const saveBtn = card.querySelector('#save-btn');
+            const content = item.marker && item.marker.content;
+            const sync = () => {
+                const has = !!input.value.trim();
+                if (saveBtn) { saveBtn.disabled = !has; saveBtn.style.opacity = has ? '' : '.55'; }
+                // معاينة مباشرة على الخريطة، ولا يظهر مربع فارغ قبل الكتابة
+                if (content) { I18n.render(content, FD.formatTextDisplay(input.value)); content.style.visibility = has ? '' : 'hidden'; }
+            };
+            input.addEventListener('input', sync);
+            sync();
+            // يُنفَّذ قبل زر الحفظ الأصلي: إضافة العنصر للمشروع فقط إذا كان له محتوى
+            card.addEventListener('click', e => {
+                if (!e.target.closest) return;
+                if (e.target.closest('#save-btn')) {
+                    if (!input.value.trim()) { e.preventDefault(); e.stopImmediatePropagation(); input.focus(); return; }
+                    delete item._draft;
+                    if (item.marker && item.marker.content) item.marker.content.style.visibility = '';
+                    if (!FD.items.includes(item)) FD.items.push(item);
+                    setTimeout(() => select(item), 0);
+                } else if (e.target.closest('#delete-btn') || e.target.closest('#cancel-btn')) {
+                    e.preventDefault(); e.stopImmediatePropagation();
+                    discardDraft(item);
+                    UI.forceCloseSharedInfoCard();
+                }
+            }, true);
+            const observer = new MutationObserver(() => {
+                if (card.isConnected) return;
+                observer.disconnect();
+                discardDraft(item); // أُغلقت البطاقة دون حفظ
+            });
+            observer.observe(document.body, { childList: true, subtree: true });
+        }
+        setTimeout(() => { try { input.focus({ preventScroll: true }); const n = input.value.length; input.setSelectionRange(n, n); } catch (_) { /* ignore */ } }, 30);
+    }
+
     // حقل الدوران: شريط + إدخال رقمي دقيق + زر إعادة إلى 0°، مع معاينة مباشرة على الخريطة
     function rotationFieldHTML(prefix, item) {
         const rot = normRotation(item.rotation);
@@ -550,6 +653,7 @@
         card.dataset.seenEnhanced = '1';
         const body = card.children[1];
         if (!body) return;
+        if (item.type === 'text') prepareTextInput(card, item);
         const box = document.createElement('div');
         box.className = 'seen-fd-card-extra';
         const ref = item.type === 'icon' ? Icons.parse(item.iconName) : null;
@@ -589,7 +693,13 @@
                      <button type="button" data-align="right" role="radio" title="${esc(L('يمين', 'Right'))}"><span class="material-icons">format_align_right</span></button>
                      <button type="button" data-align="center" role="radio" title="${esc(L('وسط', 'Center'))}"><span class="material-icons">format_align_center</span></button>
                      <button type="button" data-align="left" role="radio" title="${esc(L('يسار', 'Left'))}"><span class="material-icons">format_align_left</span></button>
-                   </div></div>` + rotationFieldHTML('text', item);
+                   </div></div>` +
+                 `<div class="seen-fd-field"><label>${esc(L('حجم النص على الخريطة', 'Text size on the map'))}</label>
+                   <div class="seen-fd-seg seen-fd-seg--size" role="radiogroup">
+                     <button type="button" data-size-mode="fixed" role="radio">${esc(L('ثابت على الشاشة', 'Fixed on screen'))}</button>
+                     <button type="button" data-size-mode="map" role="radio">${esc(L('متناسب مع الخريطة', 'Scales with map'))}</button>
+                   </div>
+                   <div class="seen-fd-hint" data-size-hint></div></div>` + rotationFieldHTML('text', item);
             let align = al;
             const segs = box.querySelectorAll('[data-align]');
             const paint = () => segs.forEach(b => { const on = b.dataset.align === align; b.classList.toggle('is-on', on); b.setAttribute('aria-checked', on ? 'true' : 'false'); });
@@ -600,6 +710,18 @@
             box.dataset.alignGetter = '1';
             box._getAlign = () => align;
             box._getRotation = wireRotationField(box, 'text', item);
+            let sizeMode = item.sizeMode === 'map' ? 'map' : 'fixed';
+            const sizeSegs = box.querySelectorAll('button[data-size-mode]');
+            const hint = box.querySelector('[data-size-hint]');
+            const paintSize = () => {
+                sizeSegs.forEach(b => { const on = b.dataset.sizeMode === sizeMode; b.classList.toggle('is-on', on); b.setAttribute('aria-checked', on ? 'true' : 'false'); });
+                hint.textContent = sizeMode === 'map'
+                    ? L('يكبر ويصغر مع الخريطة (الحجم المحدد يطابق مستوى التكبير الحالي)', 'Grows and shrinks with the map (the chosen size matches the current zoom)')
+                    : L('يبقى بنفس الحجم على الشاشة عند التكبير والتصغير (افتراضي)', 'Keeps the same on-screen size at any zoom (default)');
+            };
+            sizeSegs.forEach(b => b.addEventListener('click', () => { sizeMode = b.dataset.sizeMode; paintSize(); }));
+            paintSize();
+            box._getSizeMode = () => sizeMode;
         }
 
         const actions = document.createElement('div');
@@ -629,6 +751,17 @@
                 if (op < 1) item.opacity = Math.max(.1, op); else delete item.opacity;
                 const align = box._getAlign ? box._getAlign() : '';
                 if (align) item.align = align; else delete item.align;
+                const mode = box._getSizeMode ? box._getSizeMode() : 'fixed';
+                const sizeIn = card.querySelector('#text-size');
+                const newSize = sizeIn ? parseInt(sizeIn.value, 10) : item.fontSize;
+                if (mode === 'map') {
+                    const z = currentZoom();
+                    // الحجم المحدد يُعتمد عند مستوى التكبير الحالي عند التفعيل أو تغيير الحجم فقط
+                    if (item.sizeMode !== 'map' || newSize !== Number(item.fontSize) || !Number.isFinite(Number(item.refZoom))) {
+                        if (z !== null) item.refZoom = Math.round(z * 100) / 100;
+                    }
+                    item.sizeMode = 'map';
+                } else { delete item.sizeMode; delete item.refZoom; }
             }
         }, true);
     }

@@ -43,3 +43,12 @@ test('translations exist for route arrow keys', () => {
     for (const k of ['route.endArrow', 'route.endArrowHint', 'route.arrowSize', 'route.arrowSizeAuto'])
         for (const l of ['ar', 'en']) assert.equal(typeof ctx.window.SeenLocales[l][k], 'string', l + ' ' + k);
 });
+
+test('free-draw text: placeholder flow and size modes are wired', () => {
+    const src = fs.readFileSync(path.join(root, 'public/js/seen-freedraw-plus.js'), 'utf8');
+    assert.match(src, /text: '', backgroundStyle: 'white'/);          // new text starts empty
+    assert.match(src, /input\.placeholder = String\(I18n\.t\('defaults\.new_text'\)\)/);
+    assert.match(src, /function discardDraft/);
+    assert.match(src, /item\.sizeMode !== 'map'\) return base/);      // fixed is the default
+    assert.match(src, /'sizeMode', 'refZoom'/);                      // saved with the project
+});
