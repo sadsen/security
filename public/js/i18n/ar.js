@@ -495,5 +495,9 @@ window.SeenLocales.ar = {
   "defaults.new_text": "نص جديد",
   "defaults.new_location": "موقع جديد",
   "defaults.new_polygon": "مضلع جديد",
-  "defaults.point": "نقطة"
+  "defaults.point": "نقطة",
+  "route.endArrow": "سهم نهاية المسار",
+  "route.endArrowHint": "سهم في نهاية المسار يتجه تلقائيًا حسب اتجاه آخر جزء منه",
+  "route.arrowSize": "حجم السهم",
+  "route.arrowSizeAuto": "يتناسب تلقائيًا مع سماكة المسار"
 };

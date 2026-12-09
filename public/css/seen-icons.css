@@ -11,6 +11,15 @@
 .free-draw-icon,.free-draw-text {cursor:pointer;}
 .seen-fd-selected {outline:2px dashed #2563eb !important;outline-offset:3px;border-radius:6px;}
 
+/* ---------- مقبض التدوير (بأسلوب PowerPoint) ---------- */
+.seen-rot-handle {position:absolute;top:-30px;left:50%;width:16px;height:16px;margin-left:-8px;box-sizing:border-box;border-radius:50%;background:#fff;border:2px solid #2563eb;box-shadow:0 1px 4px rgba(15,23,42,.35);cursor:grab;touch-action:none;z-index:3;line-height:0;}
+.seen-rot-handle::before {content:'';position:absolute;inset:-12px;border-radius:50%;}
+.seen-rot-handle::after {content:'';position:absolute;top:14px;left:50%;width:2px;height:13px;margin-left:-1px;background:#2563eb;pointer-events:none;}
+.seen-rotating .seen-rot-handle {cursor:grabbing;background:#2563eb;}
+.seen-rot-angle {display:none;position:absolute;bottom:20px;left:50%;transform:translateX(-50%);padding:2px 6px;border-radius:6px;background:#1f2937;color:#fff;font:600 11px/1.4 Arial,sans-serif;white-space:nowrap;pointer-events:none;}
+.seen-rotating .seen-rot-angle {display:block;}
+@media (hover:none) {.seen-rot-handle {width:22px;height:22px;margin-left:-11px;top:-36px;}.seen-rot-handle::after {top:20px;height:14px;}}
+
 /* ---------- القائمة اليمنى ---------- */
 .seen-fd-menu {position:fixed;z-index:1000002;min-width:210px;padding:6px;border-radius:12px;background:#fff;color:#1f2937;box-shadow:0 10px 32px rgba(15,23,42,.28);border:1px solid #e2e8f0;font:14px 'Tajawal','Cairo',Arial,sans-serif;}
 .seen-fd-menu-item {display:flex;align-items:center;gap:10px;width:100%;padding:8px 10px;border:0;border-radius:8px;background:transparent;color:inherit;font:inherit;cursor:pointer;text-align:start;}
@@ -32,6 +41,13 @@
 .seen-fd-seg button {flex:1;display:flex;align-items:center;justify-content:center;gap:6px;padding:7px;border:1px solid #d6dbe3;border-radius:8px;background:#fff;cursor:pointer;font:13px 'Tajawal','Cairo',sans-serif;color:#334155;}
 .seen-fd-seg button.is-on {border-color:#2563eb;background:#eff6ff;box-shadow:inset 0 0 0 1px #2563eb;}
 .seen-fd-seg--align button {flex:0 0 46px;}
+.seen-fd-rot-row {display:flex;align-items:center;gap:8px;}
+.seen-fd-rot-row input[type=range] {flex:1;min-width:0;}
+.seen-fd-rot-num {display:inline-flex;align-items:center;gap:2px;font-size:14px;color:#334155;}
+.seen-fd-rot-num input {width:62px;padding:6px;border:1px solid #d6dbe3;border-radius:6px;font:14px Arial,sans-serif;text-align:center;}
+.seen-fd-rot-row button {display:inline-flex;align-items:center;gap:3px;padding:6px 8px;border:1px solid #d6dbe3;border-radius:8px;background:#fff;cursor:pointer;font:13px Arial,sans-serif;color:#334155;}
+.seen-fd-rot-row button .material-icons {font-size:17px;}
+.seen-fd-rot-row button:hover {background:#f1f5f9;}
 .seen-fd-card-preview {display:inline-flex;width:40px;height:40px;padding:3px;border-radius:8px;background:#f1f5f9;}
 .seen-fd-card-actions {display:flex;gap:8px;margin-bottom:6px;}
 .seen-fd-card-actions button {flex:1;display:flex;align-items:center;justify-content:center;gap:6px;padding:8px;border:1px solid #d6dbe3;border-radius:8px;background:#fff;cursor:pointer;font:14px 'Tajawal','Cairo',sans-serif;color:#1f2937;}
@@ -70,6 +86,8 @@
 .seen-ip-empty {display:flex;flex-direction:column;align-items:center;gap:8px;padding:60px 0;color:#64748b;}
 .seen-ip-empty .material-icons {font-size:40px;color:#94a3b8;}
 .seen-ip-foot {display:flex;align-items:center;gap:10px;padding:12px 18px;border-top:1px solid #e5e7eb;background:#fff;}
+.seen-ip-preview {flex:0 0 auto;width:52px;height:52px;display:flex;align-items:center;justify-content:center;border-radius:8px;background:#f3f5f8;}
+.seen-ip-preview:empty {display:none;}
 .seen-ip-status {flex:1;min-width:0;font-size:13px;color:#475569;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;unicode-bidi:plaintext;}
 .seen-ip-legacy {border:0;background:transparent;color:#2563eb;font:13px 'Tajawal','Cairo',sans-serif;cursor:pointer;padding:8px;white-space:nowrap;}
 .seen-ip-btn {min-width:92px;padding:9px 16px;border:1px solid #cbd5e1;border-radius:8px;background:#fff;color:#1f2937;font:600 14px 'Tajawal','Cairo',sans-serif;cursor:pointer;}

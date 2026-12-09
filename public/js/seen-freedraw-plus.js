@@ -3,7 +3,7 @@
    SEEN Free-Draw Plus — تحسينات الرسم الحر
    • مكتبة أيقونات بأسلوب PowerPoint (Filled + Outline) عبر SeenIcons
    • تحديد العناصر، نسخ/قص/لصق/تكرار/حذف بالاختصارات والقائمة اليمنى
-   • تدوير الأيقونات، شفافية النص ومحاذاته
+   • تدوير الأيقونات والنصوص (مقبض تدوير بأسلوب PowerPoint + إدخال رقمي)، شفافية النص ومحاذاته
    • توافق كامل مع ملفات الخرائط القديمة: الحقول الجديدة اختيارية،
      وحقل iconName القديم يبقى كما هو (أيقونات Google Material تعمل كما كانت)
    يعتمد على: FREE_DRAW, MAP, UI, bus (من main.js) و window.SeenIcons
@@ -27,7 +27,7 @@
 
     const DEFAULT_SEEN_COLOR = '#1f2937';
     const SEEN_BASE_SIZE = 32;
-    const EXTRA_FIELDS = { icon: ['rotation', 'bg'], text: ['opacity', 'align'] };
+    const EXTRA_FIELDS = { icon: ['rotation', 'bg'], text: ['opacity', 'align', 'rotation'] };
     const canEdit = () => !MAP.shareMode && MAP.editMode;
 
     /* ---------------- عرض الأيقونات ---------------- */
@@ -57,11 +57,10 @@
 
     function finishIcon(item, el) {
         if (!el) return;
-        const rot = Number(item.rotation) || 0;
-        el.style.transform = rot ? `rotate(${rot}deg)` : '';
-        el.style.transformOrigin = '50% 50%';
+        applyRotation(item, el);
         el.dataset.freeId = item.id;
         el.classList.toggle('seen-fd-selected', selected === item);
+        syncHandle(item, el);
     }
 
     function decorateIcon(item) {
@@ -78,8 +77,89 @@
         const op = Number(item.opacity);
         el.style.opacity = Number.isFinite(op) && op > 0 && op < 1 ? String(op) : '';
         el.style.textAlign = ['right', 'center', 'left'].includes(item.align) ? item.align : '';
+        applyRotation(item, el);
         el.dataset.freeId = item.id;
         el.classList.toggle('seen-fd-selected', selected === item);
+        syncHandle(item, el);
+    }
+
+    /* ---------------- التدوير (أيقونات ونصوص) ---------------- */
+    // الزاوية تُحفظ بالدرجات 0–359. التدوير بـ CSS حول مركز العنصر، فلا يتغير موضعه على الخريطة
+    // ولا تنعكس الحروف العربية أو الإنجليزية؛ وhtml2canvas يدعم التحويل نفسه في التصدير.
+    function normRotation(value) {
+        const v = Math.round(Number(value) || 0) % 360;
+        return v < 0 ? v + 360 : v;
+    }
+
+    function applyRotation(item, el) {
+        const rot = normRotation(item.rotation);
+        el.style.transform = rot ? `rotate(${rot}deg)` : '';
+        el.style.transformOrigin = '50% 50%';
+        if (!el.style.position) el.style.position = 'relative';
+    }
+
+    function setRotation(item, value) {
+        const rot = normRotation(value);
+        if (rot) item.rotation = rot; else delete item.rotation;
+        return rot;
+    }
+
+    let rotating = null;
+    function syncHandle(item, el) {
+        el = el || (item.marker && item.marker.content);
+        if (!el) return;
+        const want = selected === item && canEdit();
+        let handle = el.querySelector(':scope > .seen-rot-handle');
+        if (!want) { if (handle && rotating?.item !== item) handle.remove(); return; }
+        if (handle) return;
+        handle = document.createElement('span');
+        handle.className = 'seen-rot-handle';
+        handle.setAttribute('role', 'slider');
+        handle.setAttribute('aria-label', L('مقبض التدوير', 'Rotation handle'));
+        handle.title = L('اسحب للتدوير — Shift للقفز كل 15°', 'Drag to rotate — hold Shift to snap by 15°');
+        handle.innerHTML = '<span class="seen-rot-angle" dir="ltr"></span>';
+        const marker = item.marker;
+        const lockDrag = () => { if (marker) marker.gmpDraggable = false; };
+        const unlockDrag = () => { if (marker && !rotating) marker.gmpDraggable = canEdit(); };
+        handle.addEventListener('pointerover', lockDrag);
+        handle.addEventListener('pointerout', unlockDrag);
+        handle.addEventListener('click', e => { e.preventDefault(); e.stopPropagation(); });
+        handle.addEventListener('dblclick', e => { e.preventDefault(); e.stopPropagation(); });
+        handle.addEventListener('pointerdown', e => {
+            if (!canEdit()) return;
+            e.preventDefault(); e.stopPropagation();
+            lockDrag();
+            const host = item.marker && item.marker.content;
+            if (!host) return;
+            const r = host.getBoundingClientRect();
+            rotating = { item, host, cx: r.left + r.width / 2, cy: r.top + r.height / 2, before: normRotation(item.rotation), id: e.pointerId };
+            host.classList.add('seen-rotating');
+            try { handle.setPointerCapture(e.pointerId); } catch (_) { /* ignore */ }
+        });
+        handle.addEventListener('pointermove', e => {
+            if (!rotating || rotating.item !== item || e.pointerId !== rotating.id) return;
+            e.preventDefault(); e.stopPropagation();
+            let deg = Math.atan2(e.clientX - rotating.cx, -(e.clientY - rotating.cy)) * 180 / Math.PI;
+            deg = normRotation(deg);
+            if (e.shiftKey) deg = normRotation(Math.round(deg / 15) * 15);
+            else { const near = Math.round(deg / 90) * 90; if (Math.abs(deg - near) <= 3) deg = normRotation(near); }
+            setRotation(item, deg);
+            applyRotation(item, rotating.host);
+            handle.querySelector('.seen-rot-angle').textContent = deg + '°';
+        });
+        const end = e => {
+            if (!rotating || rotating.item !== item) return;
+            e.preventDefault(); e.stopPropagation();
+            const changed = normRotation(item.rotation) !== rotating.before;
+            rotating.host.classList.remove('seen-rotating');
+            try { handle.releasePointerCapture(rotating.id); } catch (_) { /* ignore */ }
+            rotating = null;
+            unlockDrag();
+            if (changed) bus.emit('persist'); // خطوة تراجع واحدة لكل عملية تدوير
+        };
+        handle.addEventListener('pointerup', end);
+        handle.addEventListener('pointercancel', end);
+        el.appendChild(handle);
     }
 
     /* ---------------- الحقول الإضافية (حفظ/تحميل) ---------------- */
@@ -140,6 +220,13 @@
         decorateText(item);
         wireItem(item);
     };
+    if (typeof proto.updateTextMarker === 'function') {
+        const origUpdateText = proto.updateTextMarker;
+        FD.updateTextMarker = function (item) {
+            origUpdateText.call(this, item);
+            decorateText(item);
+        };
+    }
     FD.applyTextBackgroundStyle = function (element, item) {
         orig.applyTextBackgroundStyle.call(this, element, item);
         decorateText(item, element);
@@ -185,9 +272,12 @@
     /* ---------------- التحديد ---------------- */
     let selected = null;
     function select(item) {
+        const previous = selected;
         if (selected && selected !== item) selected.marker?.content?.classList.remove('seen-fd-selected');
         selected = item || null;
         if (selected) selected.marker?.content?.classList.add('seen-fd-selected');
+        if (previous && previous !== selected) syncHandle(previous);
+        if (selected) syncHandle(selected);
     }
     function clearSelection() { select(null); }
 
@@ -409,6 +499,51 @@
         try { enhanceCard(item); } catch (error) { console.error('SEEN edit card enhancement failed', error); }
     };
 
+    // حقل الدوران: شريط + إدخال رقمي دقيق + زر إعادة إلى 0°، مع معاينة مباشرة على الخريطة
+    function rotationFieldHTML(prefix, item) {
+        const rot = normRotation(item.rotation);
+        return `<div class="seen-fd-field seen-fd-rot"><label for="seen-${prefix}-rot-num">${esc(L('زاوية الدوران', 'Rotation angle'))}</label>
+                  <div class="seen-fd-rot-row">
+                    <input id="seen-${prefix}-rot" type="range" min="0" max="359" step="1" value="${rot}" aria-label="${esc(L('زاوية الدوران', 'Rotation angle'))}">
+                    <span class="seen-fd-rot-num" dir="ltr"><input id="seen-${prefix}-rot-num" type="number" min="-360" max="360" step="1" value="${rot}" inputmode="numeric">°</span>
+                    <button type="button" id="seen-${prefix}-rot-reset" title="${esc(L('إعادة إلى 0°', 'Reset to 0°'))}"><span class="material-icons" aria-hidden="true">restart_alt</span><span dir="ltr">0°</span></button>
+                  </div></div>`;
+    }
+
+    function wireRotationField(box, prefix, item) {
+        const range = box.querySelector(`#seen-${prefix}-rot`);
+        const num = box.querySelector(`#seen-${prefix}-rot-num`);
+        const reset = box.querySelector(`#seen-${prefix}-rot-reset`);
+        if (!range || !num) return null;
+        const original = normRotation(item.rotation);
+        let value = original;
+        let saved = false;
+        const preview = () => {
+            const host = item.marker && item.marker.content;
+            if (host) applyRotation({ rotation: value }, host);
+        };
+        const set = (v, from) => {
+            value = normRotation(v);
+            if (from !== range) range.value = value;
+            if (from !== num) num.value = value;
+            preview();
+        };
+        range.addEventListener('input', () => set(range.value, range));
+        num.addEventListener('input', () => { if (num.value !== '' && Number.isFinite(Number(num.value))) set(num.value, num); });
+        num.addEventListener('change', () => set(num.value, null));
+        reset?.addEventListener('click', () => set(0, null));
+        // إذا أُغلقت البطاقة دون حفظ، تعود الزاوية المعروضة إلى المحفوظة
+        const card = box.closest('.free-draw-edit-card');
+        card?.addEventListener('click', e => { if (e.target.closest && e.target.closest('#save-btn')) saved = true; }, true);
+        const observer = new MutationObserver(() => {
+            if (box.isConnected) return;
+            observer.disconnect();
+            if (!saved) { const host = item.marker && item.marker.content; if (host) applyRotation(item, host); }
+        });
+        observer.observe(document.body, { childList: true, subtree: true });
+        return () => value;
+    }
+
     function enhanceCard(item) {
         const card = document.querySelector('.free-draw-edit-card');
         if (!card || card.dataset.seenEnhanced) return;
@@ -437,14 +572,12 @@
                       <button type="button" data-variant="outline" role="radio">${Icons.svg(ref.id, 'outline', '#1f2937', 26)}<span>${esc(L('مفرغة', 'Outline'))}</span></button>
                     </div></div>
                   <div class="seen-fd-field"><label class="seen-fd-check"><input type="checkbox" id="seen-icon-bg" ${item.bg !== false ? 'checked' : ''}> ${esc(L('خلفية مربعة فاتحة', 'Light square background'))}</label></div>` : '') +
-                `<div class="seen-fd-field"><label>${esc(L('التدوير', 'Rotation'))} <span id="seen-icon-rot-val" dir="ltr">${Number(item.rotation) || 0}°</span></label>
-                   <input id="seen-icon-rot" type="range" min="0" max="359" step="1" value="${Number(item.rotation) || 0}"></div>`;
+                rotationFieldHTML('icon', item);
             const seg = box.querySelectorAll('[data-variant]');
             const paintSeg = () => seg.forEach(b => { const on = b.dataset.variant === variant; b.classList.toggle('is-on', on); b.setAttribute('aria-checked', on ? 'true' : 'false'); });
             seg.forEach(b => b.addEventListener('click', () => { variant = b.dataset.variant; paintSeg(); }));
             paintSeg();
-            const rot = box.querySelector('#seen-icon-rot');
-            rot.addEventListener('input', () => { box.querySelector('#seen-icon-rot-val').textContent = rot.value + '°'; });
+            box._getRotation = wireRotationField(box, 'icon', item);
         } else {
             const op = Math.round((Number(item.opacity) > 0 ? Number(item.opacity) : 1) * 100);
             const al = item.align || '';
@@ -456,7 +589,7 @@
                      <button type="button" data-align="right" role="radio" title="${esc(L('يمين', 'Right'))}"><span class="material-icons">format_align_right</span></button>
                      <button type="button" data-align="center" role="radio" title="${esc(L('وسط', 'Center'))}"><span class="material-icons">format_align_center</span></button>
                      <button type="button" data-align="left" role="radio" title="${esc(L('يسار', 'Left'))}"><span class="material-icons">format_align_left</span></button>
-                   </div></div>`;
+                   </div></div>` + rotationFieldHTML('text', item);
             let align = al;
             const segs = box.querySelectorAll('[data-align]');
             const paint = () => segs.forEach(b => { const on = b.dataset.align === align; b.classList.toggle('is-on', on); b.setAttribute('aria-checked', on ? 'true' : 'false'); });
@@ -466,6 +599,7 @@
             opIn.addEventListener('input', () => { box.querySelector('#seen-text-op-val').textContent = opIn.value + '%'; });
             box.dataset.alignGetter = '1';
             box._getAlign = () => align;
+            box._getRotation = wireRotationField(box, 'text', item);
         }
 
         const actions = document.createElement('div');
@@ -483,10 +617,8 @@
         // يُنفَّذ قبل زر الحفظ الأصلي (مرحلة الالتقاط) ليحفظ الحقول الجديدة ضمن نفس خطوة التراجع
         card.addEventListener('click', e => {
             if (!e.target.closest || !e.target.closest('#save-btn')) return;
+            if (box._getRotation) setRotation(item, box._getRotation());
             if (item.type === 'icon') {
-                const rot = box.querySelector('#seen-icon-rot');
-                const v = rot ? parseInt(rot.value, 10) || 0 : 0;
-                if (v) item.rotation = v; else delete item.rotation;
                 if (ref) {
                     item.iconName = Icons.ref(ref.id, variant);
                     item.bg = !!box.querySelector('#seen-icon-bg')?.checked;
@@ -525,6 +657,7 @@
                 <div class="seen-ip-tabs" role="tablist"></div>
                 <div class="seen-ip-body" tabindex="-1"></div>
                 <div class="seen-ip-foot">
+                  <div class="seen-ip-preview" aria-hidden="true"></div>
                   <div class="seen-ip-status" aria-live="polite"></div>
                   <button type="button" class="seen-ip-legacy"></button>
                   <button type="button" class="seen-ip-btn" data-close></button>
@@ -538,6 +671,7 @@
             this.tabs = root.querySelector('.seen-ip-tabs');
             this.body = root.querySelector('.seen-ip-body');
             this.status = root.querySelector('.seen-ip-status');
+            this.preview = root.querySelector('.seen-ip-preview');
             this.insertBtn = root.querySelector('.seen-ip-insert');
             this.legacyBtn = root.querySelector('.seen-ip-legacy');
 
@@ -640,13 +774,15 @@
                     : `<div class="seen-ip-empty"><span class="material-icons" aria-hidden="true">search_off</span>${esc(L('لا توجد نتائج مطابقة', 'No matching icons'))}</div>`;
             }
             this.body.innerHTML = html;
-            if (this.selection) this.describe(this.selection.id, this.selection.variant); else this.status.textContent = '';
+            if (this.selection) this.describe(this.selection.id, this.selection.variant);
+            else { this.status.textContent = ''; if (this.preview) this.preview.innerHTML = ''; }
         }
 
         describe(id, variant) {
             const icon = Icons.icons[id];
             if (!icon) return;
             this.status.textContent = L(icon.ar, icon.en) + ' · ' + (variant === 'outline' ? L('مفرغة', 'Outline') : L('ممتلئة', 'Filled'));
+            if (this.preview) this.preview.innerHTML = Icons.svg(id, variant, '#1f2937', 44);
         }
 
         pick(id, variant) {

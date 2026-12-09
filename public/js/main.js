@@ -2119,6 +2119,21 @@ class RouteManager {
         I18n.text(heading,()=>(I18n.msg("ui_e8ddd37202",null,"","")));
         heading.style.margin = "0 0 16px";
         card.appendChild(heading);
+        // خيار «سهم نهاية المسار» للمسار الجديد (اختياري، معطّل افتراضيًا)
+        const arrowOption = document.createElement("label");
+        arrowOption.id = "route-mode-end-arrow";
+        arrowOption.style.cssText = "display:flex;align-items:flex-start;gap:10px;padding:10px 12px;border:1px solid #d8dce4;border-radius:10px;background:#fff;cursor:pointer;margin:0 0 6px";
+        const arrowCheck = document.createElement("input");
+        arrowCheck.type = "checkbox";
+        arrowCheck.checked = this.nextEndArrow === true;
+        arrowCheck.style.cssText = "width:18px;height:18px;margin:2px 0 0;flex:0 0 auto";
+        arrowCheck.addEventListener("change", () => { this.nextEndArrow = arrowCheck.checked; });
+        const arrowText = document.createElement("span");
+        const arrowTitle = document.createElement("strong"); I18n.text(arrowTitle,()=>(I18n.t("route.endArrow")));
+        const arrowHint = document.createElement("div"); I18n.text(arrowHint,()=>(I18n.t("route.endArrowHint"))); arrowHint.style.cssText = "font-size:12px;color:#555;margin-top:3px";
+        arrowText.append(arrowTitle, arrowHint);
+        arrowOption.append(arrowCheck, arrowText);
+        card.appendChild(arrowOption);
         for (const [mode, title, detail] of [
             ["auto", I18n.msg("ui_988510c0f5",null,"",""), I18n.msg("ui_22bef00a8c",null,"","")],
             ["manual", I18n.msg("ui_96ec266943",null,"",""), I18n.msg("ui_8fe00d32a7",null,"","")]
@@ -2277,7 +2292,9 @@ class RouteManager {
             notes: "",
             routeNumber: this.routes.length + 1, // إضافة رقم المسار
             mode: this.drawingMode,
-            requestVersion: 0
+            requestVersion: 0,
+            endArrow: this.nextEndArrow === true,
+            arrowScale: 1
         };
         this.routes.push(route);
         this.activeRouteIndex = this.routes.length - 1;
@@ -2476,7 +2493,8 @@ class RouteManager {
             strokeColor: rt.color, 
             strokeWeight: rt.weight, 
             strokeOpacity: rt.opacity, 
-            zIndex: 10 
+            zIndex: 10,
+            icons: this.arrowIcons(rt)
         });
         
         rt.poly.addListener("mouseover", (e) => { 
@@ -2489,6 +2507,33 @@ class RouteManager {
             const currentIndex = this.routes.indexOf(rt);
             if (currentIndex >= 0) this.showRouteContextMenu(currentIndex, null, e.domEvent || e);
         });
+    }
+
+    // سهم نهاية المسار: رمز متجهي من Google Maps يُرسم مع الخط نفسه،
+    // فيتجه تلقائيًا مع آخر جزء من المسار، ويأخذ لونه وشفافيته، وحجمه بالبكسل ثابت عند التكبير والتصغير.
+    arrowScaleFactor(rt) {
+        const factor = Number(rt?.arrowScale);
+        return Number.isFinite(factor) && factor > 0 ? Math.max(0.5, Math.min(3, factor)) : 1;
+    }
+
+    arrowIcons(rt) {
+        if (!rt || rt.endArrow !== true || !window.google?.maps?.SymbolPath) return [];
+        const weight = Math.max(1, Number(rt.weight) || 6);
+        const scale = Math.max(2.2, Math.min(24, weight * 0.62 * this.arrowScaleFactor(rt)));
+        const opacity = Number.isFinite(Number(rt.opacity)) ? Number(rt.opacity) : 0.95;
+        return [{
+            icon: {
+                path: google.maps.SymbolPath.FORWARD_CLOSED_ARROW,
+                scale,
+                fillColor: rt.color,
+                fillOpacity: opacity,
+                strokeColor: rt.color,
+                strokeOpacity: opacity,
+                strokeWeight: 1
+            },
+            offset: "100%",
+            repeat: "0"
+        }];
     }
 
     openRouteCard(routeIndex, hoverOnly = false, position = null) {
@@ -2520,7 +2565,7 @@ class RouteManager {
         const bodyStyle = `padding: 16px;`;
         const footerStyle = `padding: 10px 16px; background: rgba(255, 255, 255, 0.08); border-top: 1px solid rgba(255, 255, 255, 0.05); position: sticky; bottom: 0;`;
 
-        const html = ("\n        <div style=\"" + ((cardStyle)) + "\" class=\"glass-card-content\">\n            <div style=\"" + ((headerStyle)) + "\">\n                <div style=\"display:flex;align-items:center;gap:8px;\">\n                    <img src=\"/img/seen-logo.png\" style=\"width: 30px; height: 30px; border-radius: 6px;\">\n                    <h3 style=\"margin:0; font-family: 'Tajawal', sans-serif; font-size: 17px; font-weight: 700;\">" + (I18n.mark("ui_8379923dc3",()=>({p2:(rt.routeNumber)}))) + "</h3>\n                </div>\n            </div>\n            <div style=\"" + ((bodyStyle)) + "\">\n                <div style=\"display: flex; justify-content: space-between; margin-bottom: 14px; font-size: 15px; font-family: 'Tajawal', sans-serif;\">\n                    <span><b>" + (I18n.mark("ui_854ba0f587",null)) + "</b> " + (I18n.fragment(()=>(dist))) + "</span>\n                    <span><b>" + (I18n.mark("ui_e8423f3b79",null)) + "</b> " + (I18n.fragment(()=>(dur))) + "</span>\n                </div>\n                " + (I18n.fragment(()=>(isEditable ? ("\n                    <div style=\"display:flex; gap:10px; align-items:center; margin-bottom:14px; flex-wrap: wrap;\">\n                        <div style=\"flex:1; min-width: 120px;\"><label style=\"font-size:12px; display:block; margin-bottom:4px; font-family: 'Tajawal', sans-serif;\">" + (I18n.mark("ui_e6c89c256c",null)) + "</label><input id=\"route-color\" type=\"color\" value=\"" + ((rt.color)) + "\" style=\"width:100%;height:30px;border:none;border-radius:6px;cursor:pointer;\"></div>\n                        <div style=\"flex:1; min-width: 120px;\"><label style=\"font-size:12px; display:block; margin-bottom:4px; font-family: 'Tajawal', sans-serif;\">" + (I18n.mark("ui_d11e9044ba",null)) + "</label><input id=\"route-weight\" type=\"number\" value=\"" + ((rt.weight)) + "\" min=\"1\" max=\"20\" style=\"width:100%;padding:7px;border-radius:6px;border:1px solid #ddd;box-sizing:border-box;color:#333;\"></div>\n                    </div>\n                    <div style=\"margin-bottom:14px;\">\n                        <label style=\"font-size:12px; display:block; margin-bottom:4px; font-family: 'Tajawal', sans-serif;\">" + (I18n.mark("ui_05d567244a",null)) + " <span id=\"route-opacity-val\">" + (I18n.fragment(()=>(Math.round(rt.opacity * 100)))) + "%</span></label>\n                        <input id=\"route-opacity\" type=\"range\" min=\"0\" max=\"100\" value=\"" + ((Math.round(rt.opacity * 100))) + "\" style=\"width:100%;\">\n                    </div>\n                    <div style=\"margin-bottom:14px;\">\n                        <label style=\"font-size:12px; display:block; margin-bottom:4px; font-family: 'Tajawal', sans-serif;\">" + (I18n.mark("ui_69bebde44e",null)) + "</label>\n                        <textarea id=\"route-notes\" rows=\"2\" style=\"width: 100%; padding: 10px; border-radius: 8px; border: 1px solid #ddd; resize: none; box-sizing: border-box; font-family: 'Tajawal', sans-serif; font-size: 14px; color: #333;\">" + ((notes)) + "</textarea>\n                    </div>\n                    <div style=\"margin-bottom:14px; background: rgba(255,255,255,0.1); padding: 12px; border-radius: 8px;\">\n                        <label style=\"font-size:12px; display:block; margin-bottom:8px; font-family: 'Tajawal', sans-serif; font-weight: bold;\">" + (I18n.mark("ui_a42961d5dc",null)) + "</label>\n                        <div style=\"display: flex; gap: 8px; flex-wrap: wrap;\">\n                            <button id=\"delete-route-btn\" style=\"padding: 6px 12px; border: none; border-radius: 6px; background: #e94235; color: white; cursor: pointer; font-family: 'Tajawal', sans-serif; font-size: 13px;\">\n                                <i class=\"material-icons\" style=\"font-size: 16px; vertical-align: middle; margin-left: 4px;\">delete</i>\n                                " + (I18n.mark("ui_589daae0e0",null)) + "\n                            </button>\n                        </div>\n                    </div>\n                ") : ("\n                    <p style=\"margin: 0 0 8px 0; font-size: 14px; color: #ccc; font-family: 'Tajawal', sans-serif;\">" + (I18n.mark("ui_69bebde44e",null)) + "</p>\n                    <div style=\"background: rgba(52, 168, 83, 0.1); padding: 10px; border-radius: 8px; min-height: 40px; font-size: 14px; line-height: 1.5; font-family: 'Tajawal', sans-serif;\">\n                        " + (I18n.fragment(()=>(notes || ("<span style=\"color: #888;\">" + (I18n.mark("ui_6401ab66cf",null)) + "</span>")))) + "\n                    </div>\n                ")))) + "\n            </div>\n            " + (I18n.fragment(()=>(isEditable ? ("\n                <div style=\"" + ((footerStyle)) + "\">\n                    <div style=\"display:flex;gap:8px; flex-wrap: wrap;\">\n                        <button id=\"route-save\" style=\"flex:2;background:#4285f4;color:white;border:none;border-radius:10px;padding:10px;cursor:pointer;font-weight:600; font-family: 'Tajawal', sans-serif; min-width: 90px; font-size: 14px;\">" + (I18n.mark("ui_56ee6e0d20",null)) + "</button>\n                        <button id=\"route-close\" style=\"flex:1;background:rgba(255,255,255,0.1);color:#f0f0f0;border:1px solid rgba(255,255,255,0.2);border-radius:10px;padding:10px;cursor:pointer;font-weight:600; font-family: 'Tajawal', sans-serif; min-width: 70px; font-size: 14px;\">" + (I18n.mark("ui_5bf826c5e5",null)) + "</button>\n                    </div>\n                </div>\n            ") : ''))) + "\n        </div>");
+        const html = ("\n        <div style=\"" + ((cardStyle)) + "\" class=\"glass-card-content\">\n            <div style=\"" + ((headerStyle)) + "\">\n                <div style=\"display:flex;align-items:center;gap:8px;\">\n                    <img src=\"/img/seen-logo.png\" style=\"width: 30px; height: 30px; border-radius: 6px;\">\n                    <h3 style=\"margin:0; font-family: 'Tajawal', sans-serif; font-size: 17px; font-weight: 700;\">" + (I18n.mark("ui_8379923dc3",()=>({p2:(rt.routeNumber)}))) + "</h3>\n                </div>\n            </div>\n            <div style=\"" + ((bodyStyle)) + "\">\n                <div style=\"display: flex; justify-content: space-between; margin-bottom: 14px; font-size: 15px; font-family: 'Tajawal', sans-serif;\">\n                    <span><b>" + (I18n.mark("ui_854ba0f587",null)) + "</b> " + (I18n.fragment(()=>(dist))) + "</span>\n                    <span><b>" + (I18n.mark("ui_e8423f3b79",null)) + "</b> " + (I18n.fragment(()=>(dur))) + "</span>\n                </div>\n                " + (I18n.fragment(()=>(isEditable ? ("\n                    <div style=\"display:flex; gap:10px; align-items:center; margin-bottom:14px; flex-wrap: wrap;\">\n                        <div style=\"flex:1; min-width: 120px;\"><label style=\"font-size:12px; display:block; margin-bottom:4px; font-family: 'Tajawal', sans-serif;\">" + (I18n.mark("ui_e6c89c256c",null)) + "</label><input id=\"route-color\" type=\"color\" value=\"" + ((rt.color)) + "\" style=\"width:100%;height:30px;border:none;border-radius:6px;cursor:pointer;\"></div>\n                        <div style=\"flex:1; min-width: 120px;\"><label style=\"font-size:12px; display:block; margin-bottom:4px; font-family: 'Tajawal', sans-serif;\">" + (I18n.mark("ui_d11e9044ba",null)) + "</label><input id=\"route-weight\" type=\"number\" value=\"" + ((rt.weight)) + "\" min=\"1\" max=\"20\" style=\"width:100%;padding:7px;border-radius:6px;border:1px solid #ddd;box-sizing:border-box;color:#333;\"></div>\n                    </div>\n                    <div style=\"margin-bottom:14px;\">\n                        <label style=\"font-size:12px; display:block; margin-bottom:4px; font-family: 'Tajawal', sans-serif;\">" + (I18n.mark("ui_05d567244a",null)) + " <span id=\"route-opacity-val\">" + (I18n.fragment(()=>(Math.round(rt.opacity * 100)))) + "%</span></label>\n                        <input id=\"route-opacity\" type=\"range\" min=\"0\" max=\"100\" value=\"" + ((Math.round(rt.opacity * 100))) + "\" style=\"width:100%;\">\n                    </div>\n                    <div id=\"route-arrow-box\" style=\"margin-bottom:14px; background: rgba(255,255,255,0.08); padding: 10px 12px; border-radius: 8px;\">\n                        <label style=\"display:flex;align-items:center;gap:8px;font-size:13px;font-family:'Tajawal',sans-serif;cursor:pointer;font-weight:600;\"><input id=\"route-end-arrow\" type=\"checkbox\" " + ((rt.endArrow === true ? 'checked' : '')) + " style=\"width:17px;height:17px;margin:0;\"> " + (I18n.mark("route.endArrow",null)) + "</label>\n                        <div id=\"route-arrow-size-row\" style=\"margin-top:10px;" + ((rt.endArrow === true ? '' : 'display:none;')) + "\">\n                            <label style=\"font-size:12px; display:block; margin-bottom:4px; font-family: 'Tajawal', sans-serif;\">" + (I18n.mark("route.arrowSize",null)) + " <span id=\"route-arrow-size-val\" dir=\"ltr\">" + ((Math.round(this.arrowScaleFactor(rt) * 100))) + "%</span></label>\n                            <input id=\"route-arrow-size\" type=\"range\" min=\"50\" max=\"300\" step=\"10\" value=\"" + ((Math.round(this.arrowScaleFactor(rt) * 100))) + "\" style=\"width:100%;\">\n                            <div style=\"font-size:11px;color:#bbb;margin-top:2px;font-family:'Tajawal',sans-serif;\">" + (I18n.mark("route.arrowSizeAuto",null)) + "</div>\n                        </div>\n                    </div>\n                    <div style=\"margin-bottom:14px;\">\n                        <label style=\"font-size:12px; display:block; margin-bottom:4px; font-family: 'Tajawal', sans-serif;\">" + (I18n.mark("ui_69bebde44e",null)) + "</label>\n                        <textarea id=\"route-notes\" rows=\"2\" style=\"width: 100%; padding: 10px; border-radius: 8px; border: 1px solid #ddd; resize: none; box-sizing: border-box; font-family: 'Tajawal', sans-serif; font-size: 14px; color: #333;\">" + ((notes)) + "</textarea>\n                    </div>\n                    <div style=\"margin-bottom:14px; background: rgba(255,255,255,0.1); padding: 12px; border-radius: 8px;\">\n                        <label style=\"font-size:12px; display:block; margin-bottom:8px; font-family: 'Tajawal', sans-serif; font-weight: bold;\">" + (I18n.mark("ui_a42961d5dc",null)) + "</label>\n                        <div style=\"display: flex; gap: 8px; flex-wrap: wrap;\">\n                            <button id=\"delete-route-btn\" style=\"padding: 6px 12px; border: none; border-radius: 6px; background: #e94235; color: white; cursor: pointer; font-family: 'Tajawal', sans-serif; font-size: 13px;\">\n                                <i class=\"material-icons\" style=\"font-size: 16px; vertical-align: middle; margin-left: 4px;\">delete</i>\n                                " + (I18n.mark("ui_589daae0e0",null)) + "\n                            </button>\n                        </div>\n                    </div>\n                ") : ("\n                    <p style=\"margin: 0 0 8px 0; font-size: 14px; color: #ccc; font-family: 'Tajawal', sans-serif;\">" + (I18n.mark("ui_69bebde44e",null)) + "</p>\n                    <div style=\"background: rgba(52, 168, 83, 0.1); padding: 10px; border-radius: 8px; min-height: 40px; font-size: 14px; line-height: 1.5; font-family: 'Tajawal', sans-serif;\">\n                        " + (I18n.fragment(()=>(notes || ("<span style=\"color: #888;\">" + (I18n.mark("ui_6401ab66cf",null)) + "</span>")))) + "\n                    </div>\n                ")))) + "\n            </div>\n            " + (I18n.fragment(()=>(isEditable ? ("\n                <div style=\"" + ((footerStyle)) + "\">\n                    <div style=\"display:flex;gap:8px; flex-wrap: wrap;\">\n                        <button id=\"route-save\" style=\"flex:2;background:#4285f4;color:white;border:none;border-radius:10px;padding:10px;cursor:pointer;font-weight:600; font-family: 'Tajawal', sans-serif; min-width: 90px; font-size: 14px;\">" + (I18n.mark("ui_56ee6e0d20",null)) + "</button>\n                        <button id=\"route-close\" style=\"flex:1;background:rgba(255,255,255,0.1);color:#f0f0f0;border:1px solid rgba(255,255,255,0.2);border-radius:10px;padding:10px;cursor:pointer;font-weight:600; font-family: 'Tajawal', sans-serif; min-width: 70px; font-size: 14px;\">" + (I18n.mark("ui_5bf826c5e5",null)) + "</button>\n                    </div>\n                </div>\n            ") : ''))) + "\n        </div>");
 
         const cardPosition = position || this.getRouteCenter(rt);
         UI.openSharedInfoCard(html, cardPosition, !hoverOnly);
@@ -2545,6 +2590,12 @@ class RouteManager {
         const opEl = document.getElementById("route-opacity"); 
         const opValEl = document.getElementById("route-opacity-val"); 
         const notesEl = document.getElementById("route-notes");
+        const arrowEl = document.getElementById("route-end-arrow");
+        const arrowSizeEl = document.getElementById("route-arrow-size");
+        const arrowSizeRow = document.getElementById("route-arrow-size-row");
+        const arrowSizeVal = document.getElementById("route-arrow-size-val");
+        if (arrowEl && arrowSizeRow) arrowEl.addEventListener("change", () => { arrowSizeRow.style.display = arrowEl.checked ? "" : "none"; });
+        if (arrowSizeEl && arrowSizeVal) arrowSizeEl.addEventListener("input", () => { arrowSizeVal.textContent = arrowSizeEl.value + "%"; });
         
         if (opEl) { opEl.addEventListener("input", () => { if (opValEl) I18n.text(opValEl,()=>(opEl.value + "%")); }); }
         
@@ -2564,10 +2615,13 @@ class RouteManager {
                 rt.weight = Utils.clamp(+weightEl.value, 1, 20); 
                 rt.opacity = Utils.clamp(+opEl.value, 0, 100) / 100; 
                 rt.notes = notesEl.value.trim();
+                if (arrowEl) rt.endArrow = arrowEl.checked;
+                if (arrowSizeEl) rt.arrowScale = Utils.clamp(+arrowSizeEl.value, 50, 300) / 100;
                 rt.poly.setOptions({ 
                     strokeColor: rt.color, 
                     strokeWeight: rt.weight, 
-                    strokeOpacity: rt.opacity 
+                    strokeOpacity: rt.opacity,
+                    icons: this.arrowIcons(rt)
                 });
                 bus.emit("persist"); 
                 UI.forceCloseSharedInfoCard(); 
@@ -2593,6 +2647,8 @@ class RouteManager {
             overview: rt.overview,
             mode: rt.mode || "auto",
             notes: rt.notes,
+            ...(rt.endArrow === true ? { endArrow: true } : {}),
+            ...(this.arrowScaleFactor(rt) !== 1 ? { arrowScale: this.arrowScaleFactor(rt) } : {}),
             points: rt.points.map(p => ({ 
                 lat: typeof p.lat === 'function' ? p.lat() : p.lat, 
                 lng: typeof p.lng === 'function' ? p.lng() : p.lng 
@@ -2621,6 +2677,9 @@ class RouteManager {
                 mode: rt.mode || "auto",
                 requestVersion: 0,
                 notes: rt.notes || "", 
+                // الحقول الاختيارية: المسارات القديمة تبقى بلا سهم
+                endArrow: rt.endArrow === true,
+                arrowScale: this.arrowScaleFactor(rt),
                 points: rt.points.map(p => new google.maps.LatLng(p.lat, p.lng)), 
                 poly: null, 
                 stops: [] 
@@ -3767,7 +3826,8 @@ class MapExportManager {
                     context.fill(new Path2D(path.getAttribute('d')), 'evenodd');
                     shade.replaceWith(bitmap);
                 }
-                doc.querySelectorAll('#toolbar,#mode-badge,#toast,.layers-panel,.share-dialog-overlay,.gm-bundled-control,.gm-fullscreen-control,.gm-style-mtc,.gm-svpc,.gm-style-iw-a,.gm-style-cc button').forEach(el => { el.style.visibility = 'hidden'; });
+                doc.querySelectorAll('.seen-fd-selected').forEach(el => el.classList.remove('seen-fd-selected'));
+                doc.querySelectorAll('#toolbar,#mode-badge,#toast,.layers-panel,.share-dialog-overlay,.seen-rot-handle,.gm-bundled-control,.gm-fullscreen-control,.gm-style-mtc,.gm-svpc,.gm-style-iw-a,.gm-style-cc button').forEach(el => { el.style.visibility = 'hidden'; });
             }
         });
     }

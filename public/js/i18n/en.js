@@ -495,5 +495,9 @@ window.SeenLocales.en = {
   "defaults.new_text": "New Text",
   "defaults.new_location": "New Location",
   "defaults.new_polygon": "New Polygon",
-  "defaults.point": "Point"
+  "defaults.point": "Point",
+  "route.endArrow": "End-of-route arrow",
+  "route.endArrowHint": "An arrow at the end of the route, pointing along its last segment",
+  "route.arrowSize": "Arrow size",
+  "route.arrowSizeAuto": "Scales automatically with the route width"
 };
