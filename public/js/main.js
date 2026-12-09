@@ -2519,7 +2519,7 @@ class RouteManager {
     arrowIcons(rt) {
         if (!rt || rt.endArrow !== true || !window.google?.maps?.SymbolPath) return [];
         const weight = Math.max(1, Number(rt.weight) || 6);
-        const scale = Math.max(2.2, Math.min(24, weight * 0.62 * this.arrowScaleFactor(rt)));
+        const scale = Math.min(36, Math.max(3.5, weight * 1.2) * this.arrowScaleFactor(rt));
         const opacity = Number.isFinite(Number(rt.opacity)) ? Number(rt.opacity) : 0.95;
         return [{
             icon: {
