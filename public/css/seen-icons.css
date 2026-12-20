@@ -113,4 +113,5 @@
 
 /* أيقوناتي (SVG مستورد) */
 .seen-ip-pair--single {grid-template-columns:1fr;}
+.seen-ip-pair--single .seen-ip-tile {aspect-ratio:2/1;}
 .seen-ip-loading {padding:14px;font-size:13px;color:#6b7280;}

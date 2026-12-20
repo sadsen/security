@@ -827,7 +827,8 @@
                 if (ov < 1) item.opacity = Math.max(.1, ov); else delete item.opacity;
                 if (ref) {
                     item.iconName = Icons.ref(ref.id, variant);
-                    item.bg = !!box.querySelector('#seen-icon-bg')?.checked;
+                    const bgIn = box.querySelector('#seen-icon-bg');
+                    if (bgIn) item.bg = bgIn.checked;
                 }
             } else {
                 const opIn = box.querySelector('#seen-text-op');
@@ -1000,7 +1001,7 @@
             this.importBtn.addEventListener('click', () => this.fileIn.click());
             this.fileIn.addEventListener('change', () => this.importFile(this.fileIn.files && this.fileIn.files[0]));
             this.removeBtn.addEventListener('click', () => {
-                if (!this.selection || !Icons.icons[this.selection.id] || !Icons.icons[this.selection.id].custom) return;
+                if (!this.selection || !/^u-/.test(this.selection.id)) return;
                 if (!confirm(L('حذف هذه الأيقونة من «أيقوناتي»؟ لن تتأثر الأيقونات الموجودة على الخريطة.', 'Remove this icon from “My Icons”? Icons already on the map are not affected.'))) return;
                 CustomIcons.remove(this.selection.id);
                 this.selection = null; this.paintInsert(); this.renderGrid();
@@ -1077,12 +1078,12 @@
         paintInsert() {
             this.insertBtn.disabled = !this.selection;
             this.insertBtn.textContent = L('إدراج', 'Insert');
-            if (this.removeBtn) this.removeBtn.hidden = !(this.selection && Icons.icons[this.selection.id] && Icons.icons[this.selection.id].custom);
+            if (this.removeBtn) this.removeBtn.hidden = !(this.selection && /^u-/.test(this.selection.id) && Icons.icons[this.selection.id]);
         }
 
         tileHTML(id, variant) {
             const icon = Icons.icons[id];
-            const name = L(icon.ar, icon.en) + ' — ' + (variant === 'outline' ? L('مفرغة', 'Outline') : L('ممتلئة', 'Filled'));
+            const name = L(icon.ar, icon.en) + (icon.custom ? '' : ' — ' + (variant === 'outline' ? L('مفرغة', 'Outline') : L('ممتلئة', 'Filled')));
             const on = this.selection && this.selection.id === id && this.selection.variant === variant;
             return `<button type="button" class="seen-ip-tile${on ? ' is-on' : ''}" data-id="${id}" data-variant="${variant}" title="${esc(name)}" aria-label="${esc(name)}" aria-pressed="${on}">` +
                 Icons.svg(id, variant, '#1f2937', 44) + '<span class="seen-ip-check material-icons" aria-hidden="true">check</span></button>';
@@ -1144,7 +1145,7 @@
         describe(id, variant) {
             const icon = Icons.icons[id];
             if (!icon) return;
-            this.status.textContent = L(icon.ar, icon.en) + ' · ' + (variant === 'outline' ? L('مفرغة', 'Outline') : L('ممتلئة', 'Filled'));
+            this.status.textContent = L(icon.ar, icon.en) + (icon.custom ? '' : ' · ' + (variant === 'outline' ? L('مفرغة', 'Outline') : L('ممتلئة', 'Filled')));
             if (this.preview) this.preview.innerHTML = Icons.svg(id, variant, '#1f2937', 44);
         }
 
