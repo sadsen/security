@@ -26,11 +26,15 @@
     const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
     const layer = {
-        sites: [], markers: [], visible: null, openId: null, ready: false,
+        sites: [], markers: [], visible: null, openId: null, ready: false, loading: false,
 
-        defaultVisible() { return !MAP.shareMode; }, // روابط المشاركة القديمة تبقى كما هي
+        // مخفية افتراضيًا: لا تظهر ولا تُحمَّل بياناتها في مساحة العمل الرئيسية،
+        // وتظهر فقط في رابط المشاركة الذي حُفظت فيه ظاهرة، أو عند تفعيلها يدويًا.
+        defaultVisible() { return false; },
 
         async load() {
+            if (this.loading || this.ready) return;
+            this.loading = true;
             try {
                 const res = await fetch(DATA_URL, { cache: 'no-cache' });
                 if (!res.ok) throw new Error(res.status);
@@ -74,7 +78,7 @@
 
         apply() {
             if (this.visible === null) this.visible = this.defaultVisible();
-            if (!this.ready) return;
+            if (!this.ready) { if (this.visible) this.load(); return; }
             this.markers.forEach(m => { m.marker.map = this.visible ? MAP.map : null; });
             if (!this.visible && this.openId) this.close();
             const cb = document.getElementById('layer-baseline-register');
@@ -165,7 +169,9 @@
     STATE.applyState = function (state) {
         origApply(state);
         const v = state && state.layers && state.layers[STATE_KEY];
-        layer.visible = v === undefined ? layer.defaultVisible() : !!v;
+        // رابط المشاركة يحدد ظهور الطبقة؛ مسودة مساحة العمل أو ملف المشروع لا يُظهرانها تلقائيًا
+        if (MAP.shareMode) layer.visible = !!v;
+        else if (layer.visible === null) layer.visible = layer.defaultVisible();
         layer.apply();
     };
 
@@ -175,7 +181,7 @@
         const cb = document.getElementById('layer-baseline-register');
         if (cb) cb.checked = layer.visible;
         MAP.map.addListener('click', () => { if (layer.openId) layer.close(); });
-        layer.load();
+        layer.apply();
     });
 
     window.SEEN_BASELINE_LAYER = layer;
