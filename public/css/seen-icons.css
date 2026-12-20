@@ -110,3 +110,7 @@
 @media (hover:none) {
   .seen-ip-tile {min-height:48px;}
 }
+
+/* أيقوناتي (SVG مستورد) */
+.seen-ip-pair--single {grid-template-columns:1fr;}
+.seen-ip-loading {padding:14px;font-size:13px;color:#6b7280;}

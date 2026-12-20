@@ -286,15 +286,22 @@
         ['closed-area', 'منطقة مغلقة', 'Closed Area', 'منطقة مغلقة اغلاق قفل closed locked area', ['map'], [['b', 'M7.6 20.4L29.6 6L56.6 15.6L52.4 50.4L17.6 57.6Z'], ['k', 'M26 31V26.4C26 22.6 28.6 20 32 20S38 22.6 38 26.4V31', 3], ['x', R(22.4, 30, 19.2, 15.6, 2.4)], ['f', C(32, 36.6, 2.2)], ['f', R(31, 37, 2, 5)]]]
     ];
 
+    // ترتيب التصنيفات كما في المتطلبات، ثم التصنيفات الخاصة بسين
     const CATEGORIES = [
-        { id: 'security', ar: 'الأمن', en: 'Security' },
-        { id: 'security_vehicles', ar: 'المركبات الأمنية', en: 'Security Vehicles' },
-        { id: 'traffic', ar: 'إدارة الحركة المرورية', en: 'Traffic Management' },
-        { id: 'safety', ar: 'السلامة والطوارئ', en: 'Safety & Emergency' },
+        { id: 'security', ar: 'الأمن والحراسات', en: 'Security & Guarding' },
+        { id: 'vehicles', ar: 'المركبات والنقل', en: 'Vehicles & Transport' },
+        { id: 'traffic', ar: 'المرور والطرق', en: 'Traffic & Roads' },
+        { id: 'safety', ar: 'الطوارئ والسلامة', en: 'Emergency & Safety' },
+        { id: 'equipment', ar: 'المعدات والإنشاءات', en: 'Equipment & Construction' },
+        { id: 'buildings', ar: 'المباني والمرافق', en: 'Buildings & Facilities' },
         { id: 'people', ar: 'الأشخاص', en: 'People' },
+        { id: 'nature', ar: 'الطبيعة والأشجار', en: 'Nature & Trees' },
+        { id: 'arrows', ar: 'الأسهم والاتجاهات', en: 'Arrows & Directions' },
+        { id: 'general', ar: 'الرموز العامة', en: 'General Symbols' },
+        { id: 'security_vehicles', ar: 'المركبات الأمنية', en: 'Security Vehicles' },
         { id: 'locations', ar: 'المواقع الأمنية', en: 'Security Locations' },
-        { id: 'vehicles', ar: 'المركبات', en: 'Vehicles' },
-        { id: 'map', ar: 'الخريطة والعمليات', en: 'Map & Operations' }
+        { id: 'map', ar: 'الخريطة والعمليات', en: 'Map & Operations' },
+        { id: 'mine', ar: 'أيقوناتي', en: 'My Icons' }
     ];
 
     /* ---------- محرك الرسم ---------- */
@@ -364,6 +371,18 @@
         const key = id + '|' + variant + '|' + col + '|' + size;
         if (cache.has(key)) return cache.get(key);
         const dims = size ? ` width="${size}" height="${size}"` : '';
+        if (icon.custom) { // أيقونة مستوردة من المستخدم: تُعرض كما هي بألوانها الأصلية
+            const out = icon.custom.replace(/#C0C0C1/gi, col).replace(/^<svg\b/, '<svg' + dims + ' preserveAspectRatio="xMidYMid meet"');
+            cache.set(key, out);
+            return out;
+        }
+        if (icon.raw) { // حزمة Fluent: شكل Microsoft الأصلي دون تعديل، Filled أو Regular
+            const [vb, paths] = icon.raw[variant === 'outline' ? 'o' : 'f'];
+            const out = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${esc(vb)}"${dims} role="img" aria-label="${esc(icon.en)}">` +
+                paths.map(d => `<path d="${esc(d)}" fill="${col}"/>`).join('') + '</svg>';
+            cache.set(key, out);
+            return out;
+        }
         const out = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"${dims} fill-rule="evenodd" role="img" aria-label="${esc(icon.en)}">` +
             renderParts(icon.parts, variant, col, 1) + '</svg>';
         cache.set(key, out);
@@ -398,11 +417,40 @@
         });
     }
 
+    /* ---------- حزمة Fluent UI System Icons (MIT © Microsoft) — تحميل عند الحاجة ---------- */
+    const PACK_URL = '/icons/fluent-pack.json';
+    let packPromise = null;
+    function register(def) {
+        if (ICONS[def.id]) return;
+        ICONS[def.id] = def;
+        ORDER.push(def.id);
+    }
+    function loadPack() {
+        if (!packPromise) {
+            packPromise = fetch(PACK_URL).then(r => { if (!r.ok) throw new Error(r.status); return r.json(); })
+                .then(pack => {
+                    pack.icons.forEach(i => register({ id: i.id, ar: i.ar, en: i.en, keywords: i.k + ' ' + i.en, categories: [i.c], raw: i.v, pack: 'fluent' }));
+                    return true;
+                })
+                .catch(e => { packPromise = null; console.warn('SEEN icons: pack not loaded', e); return false; });
+        }
+        return packPromise;
+    }
+    // مرجع لأيقونة من الحزمة لم تُحمَّل بعد (خرائط محفوظة/روابط مشاركة)
+    const isPackRef = iconName => /^seen:fl-[a-z0-9-]+:(filled|outline)$/.test(String(iconName || '')) && !parse(iconName);
+    function unregister(id) {
+        if (!ICONS[id] || !ICONS[id].custom) return;
+        delete ICONS[id];
+        const i = ORDER.indexOf(id); if (i >= 0) ORDER.splice(i, 1);
+        for (const k of [...cache.keys()]) if (k.startsWith(id + '|')) cache.delete(k);
+    }
+
     window.SeenIcons = Object.freeze({
-        version: '1.1.0',
+        version: '1.2.0',
         categories: CATEGORIES,
         icons: ICONS,
         order: ORDER,
-        svg, dataUri, parse, ref, search, normalize
+        svg, dataUri, parse, ref, search, normalize,
+        loadPack, isPackRef, register, unregister
     });
 })();

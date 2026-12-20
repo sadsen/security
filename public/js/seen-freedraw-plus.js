@@ -27,7 +27,7 @@
 
     const DEFAULT_SEEN_COLOR = '#1f2937';
     const SEEN_BASE_SIZE = 32;
-    const EXTRA_FIELDS = { icon: ['rotation', 'bg'], text: ['opacity', 'align', 'rotation', 'sizeMode', 'refZoom'] };
+    const EXTRA_FIELDS = { icon: ['rotation', 'bg', 'opacity', 'customSvg'], text: ['opacity', 'align', 'rotation', 'sizeMode', 'refZoom'] };
     const canEdit = () => !MAP.shareMode && MAP.editMode;
 
     /* ---------------- عرض الأيقونات ---------------- */
@@ -55,8 +55,32 @@
             `<img src="${Icons.dataUri(ref.id, ref.variant, item.color)}" width="${size}" height="${size}" alt="${esc(label)}" draggable="false"></div>`;
     }
 
+    function iconOpacity(item) {
+        const op = Number(item.opacity);
+        return Number.isFinite(op) && op > 0 && op < 1 ? String(op) : '';
+    }
+    // أيقونة مستوردة يحملها العنصر نفسه (تعمل في روابط المشاركة وعلى أجهزة أخرى)
+    function ensureCustom(item) {
+        const m = /^seen:(u-[a-z0-9]+):/.exec(String(item.iconName || ''));
+        if (m && !Icons.icons[m[1]] && typeof item.customSvg === 'string') CustomIcons.registerSvg(m[1], item.customSvg);
+    }
+    // أيقونة من حزمة Fluent لم تُحمَّل بعد: عنصر نائب ثم إعادة الرسم بعد التحميل
+    let packWaiting = false;
+    function renderPending(item, element) {
+        const size = seenSize(item);
+        element.style.cssText = 'position:relative;display:flex;align-items:center;justify-content:center;line-height:0;';
+        element.innerHTML = `<div class="seen-map-icon" style="position:relative;width:${size}px;height:${size}px"></div>`;
+        if (packWaiting) return;
+        packWaiting = true;
+        Icons.loadPack().then(ok => {
+            packWaiting = false;
+            if (ok) FD.items.forEach(i => { if (i.type === 'icon' && i.marker && Icons.parse(i.iconName) && /^seen:fl-/.test(i.iconName)) decorateIcon(i); });
+        });
+    }
+
     function finishIcon(item, el) {
         if (!el) return;
+        el.style.opacity = iconOpacity(item);
         applyRotation(item, el);
         el.dataset.freeId = item.id;
         el.classList.toggle('seen-fd-selected', selected === item);
@@ -66,8 +90,10 @@
     function decorateIcon(item) {
         const el = item.marker && item.marker.content;
         if (!el) return;
+        ensureCustom(item);
         if (HAS_RENDER) FD.renderIconContent(item, el);
         else if (Icons.parse(item.iconName)) renderSeenIcon(item, el);
+        else if (Icons.isPackRef(item.iconName)) renderPending(item, el);
         finishIcon(item, el);
     }
 
@@ -198,7 +224,9 @@
 
     if (HAS_RENDER) {
         FD.renderIconContent = function (item, element) {
+            ensureCustom(item);
             if (Icons.parse(item.iconName)) renderSeenIcon(item, element);
+            else if (Icons.isPackRef(item.iconName)) renderPending(item, element);
             else orig.renderIconContent.call(this, item, element);
             finishIcon(item, element);
         };
@@ -333,6 +361,8 @@
             const seen = !!Icons.parse(iconName);
             const item = { id: newId(), type: 'icon', position: latLng, iconName, color: seen ? DEFAULT_SEEN_COLOR : '#4285f4', scale: 1 };
             if (seen) item.bg = true;
+            const cm = /^seen:(u-[a-z0-9]+):/.exec(iconName);
+            if (cm && Icons.icons[cm[1]]) { item.customSvg = Icons.icons[cm[1]].custom; item.bg = false; }
             this.createIconMarker(item);
             this.items.push(item);
             bus.emit('persist');
@@ -690,6 +720,7 @@
         const ref = item.type === 'icon' ? Icons.parse(item.iconName) : null;
         let variant = ref ? ref.variant : null;
 
+        const iconOp = Math.round((Number(item.opacity) > 0 && Number(item.opacity) < 1 ? Number(item.opacity) : 1) * 100);
         if (item.type === 'icon') {
             if (ref) {
                 const preview = body.querySelector('i.material-icons');
@@ -701,13 +732,29 @@
                 }
             }
             box.innerHTML =
-                (ref ? `<div class="seen-fd-field"><label>${esc(L('نمط الأيقونة', 'Icon style'))}</label>
+                (ref && !Icons.icons[ref.id].custom ? `<div class="seen-fd-field"><label>${esc(L('نمط الأيقونة', 'Icon style'))}</label>
                     <div class="seen-fd-seg" role="radiogroup">
                       <button type="button" data-variant="filled" role="radio">${Icons.svg(ref.id, 'filled', '#1f2937', 26)}<span>${esc(L('ممتلئة', 'Filled'))}</span></button>
                       <button type="button" data-variant="outline" role="radio">${Icons.svg(ref.id, 'outline', '#1f2937', 26)}<span>${esc(L('مفرغة', 'Outline'))}</span></button>
                     </div></div>
                   <div class="seen-fd-field"><label class="seen-fd-check"><input type="checkbox" id="seen-icon-bg" ${item.bg !== false ? 'checked' : ''}> ${esc(L('خلفية مربعة فاتحة', 'Light square background'))}</label></div>` : '') +
+                `<div class="seen-fd-field"><label>${esc(L('الشفافية', 'Opacity'))} <span id="seen-icon-op-val" dir="ltr">${iconOp}%</span></label>
+                   <input id="seen-icon-op" type="range" min="10" max="100" step="5" value="${iconOp}"></div>` +
                 rotationFieldHTML('icon', item);
+            const opIn = box.querySelector('#seen-icon-op');
+            opIn.addEventListener('input', () => {
+                box.querySelector('#seen-icon-op-val').textContent = opIn.value + '%';
+                const el = item.marker && item.marker.content;
+                if (el) el.style.opacity = opIn.value < 100 ? String(opIn.value / 100) : '';
+            });
+            // إغلاق البطاقة دون حفظ يعيد الشفافية المحفوظة
+            const opObserver = new MutationObserver(() => {
+                if (card.isConnected) return;
+                opObserver.disconnect();
+                const el = item.marker && item.marker.content;
+                if (el) el.style.opacity = iconOpacity(item);
+            });
+            opObserver.observe(document.body, { childList: true, subtree: true });
             const seg = box.querySelectorAll('[data-variant]');
             const paintSeg = () => seg.forEach(b => { const on = b.dataset.variant === variant; b.classList.toggle('is-on', on); b.setAttribute('aria-checked', on ? 'true' : 'false'); });
             seg.forEach(b => b.addEventListener('click', () => { variant = b.dataset.variant; paintSeg(); }));
@@ -775,6 +822,9 @@
             if (!e.target.closest || !e.target.closest('#save-btn')) return;
             if (box._getRotation) setRotation(item, box._getRotation());
             if (item.type === 'icon') {
+                const iop = box.querySelector('#seen-icon-op');
+                const ov = iop ? parseInt(iop.value, 10) / 100 : 1;
+                if (ov < 1) item.opacity = Math.max(.1, ov); else delete item.opacity;
                 if (ref) {
                     item.iconName = Icons.ref(ref.id, variant);
                     item.bg = !!box.querySelector('#seen-icon-bg')?.checked;
@@ -801,6 +851,104 @@
             }
         }, true);
     }
+
+    /* ---------------- أيقوناتي: استيراد SVG مخصص ---------------- */
+    // تنقية صارمة: عناصر وسمات رسم فقط، بلا نصوص برمجية أو روابط خارجية أو أنماط CSS
+    const CustomIcons = (() => {
+        const LIB_KEY = 'seen:customIcons';
+        const MAX_IN = 300 * 1024, MAX_OUT = 24 * 1024;
+        const TAGS = new Set(['svg', 'g', 'path', 'circle', 'ellipse', 'rect', 'line', 'polyline', 'polygon', 'defs', 'lineargradient', 'radialgradient', 'stop', 'clippath', 'mask']);
+        const ATTRS = new Set(['d', 'cx', 'cy', 'r', 'rx', 'ry', 'x', 'y', 'x1', 'y1', 'x2', 'y2', 'fx', 'fy', 'width', 'height', 'points', 'fill', 'stroke', 'stroke-width',
+            'stroke-linecap', 'stroke-linejoin', 'stroke-miterlimit', 'stroke-dasharray', 'stroke-dashoffset', 'fill-rule', 'clip-rule', 'opacity', 'fill-opacity', 'stroke-opacity',
+            'transform', 'viewbox', 'id', 'offset', 'stop-color', 'stop-opacity', 'gradientunits', 'gradienttransform', 'clip-path', 'mask', 'maskunits', 'clippathunits', 'spreadmethod']);
+        const PAINT = ['fill', 'stroke', 'stop-color'];
+        const okValue = v => !/[<>]|javascript:|data:|expression|@import/i.test(v) && (!/url\(/i.test(v) || /^url\(#[\w.-]+\)$/.test(v.trim()));
+        function sanitize(text) {
+            if (!text || text.length > MAX_IN) throw new Error('size');
+            const doc = new DOMParser().parseFromString(text, 'image/svg+xml');
+            const src = doc.documentElement;
+            if (!src || src.nodeName.toLowerCase() !== 'svg' || doc.querySelector('parsererror')) throw new Error('svg');
+            const colors = new Set();
+            const out = document.implementation.createDocument('http://www.w3.org/2000/svg', 'svg', null);
+            function copyNode(from, to) {
+                const tag = from.localName.toLowerCase();
+                // سمات style تتحول إلى سمات عادية مسموحة
+                const attrs = {};
+                for (const a of Array.from(from.attributes)) attrs[a.localName.toLowerCase()] = a.value;
+                if (attrs.style) attrs.style.split(';').forEach(decl => {
+                    const i = decl.indexOf(':'); if (i < 0) return;
+                    const k = decl.slice(0, i).trim().toLowerCase(), v = decl.slice(i + 1).trim();
+                    if (ATTRS.has(k) && attrs[k] === undefined) attrs[k] = v;
+                });
+                for (const [k, v] of Object.entries(attrs)) {
+                    if (!ATTRS.has(k) || !okValue(v)) continue;
+                    if (tag === 'svg' && (k === 'width' || k === 'height' || k === 'x' || k === 'y')) continue;
+                    const name = k === 'viewbox' ? 'viewBox' : k === 'gradientunits' ? 'gradientUnits' : k === 'gradienttransform' ? 'gradientTransform' : k === 'clippathunits' ? 'clipPathUnits' : k === 'maskunits' ? 'maskUnits' : k === 'spreadmethod' ? 'spreadMethod' : k;
+                    if (PAINT.includes(k) && !/^(none|transparent|url\()/i.test(v) && k !== 'stop-color') colors.add(v.trim().toLowerCase());
+                    if (k === 'stop-color') colors.add('gradient');
+                    to.setAttribute(name, v);
+                }
+                for (const child of Array.from(from.children)) {
+                    const ct = child.localName.toLowerCase();
+                    if (!TAGS.has(ct)) continue;
+                    const el = out.createElementNS('http://www.w3.org/2000/svg', child.localName === 'linearGradient' || child.localName === 'radialGradient' || child.localName === 'clipPath' ? child.localName : ct);
+                    to.appendChild(el);
+                    copyNode(child, el);
+                }
+            }
+            const root = out.documentElement;
+            copyNode(src, root);
+            if (!root.getAttribute('viewBox')) {
+                const w = parseFloat(src.getAttribute('width')) || 24, h = parseFloat(src.getAttribute('height')) || 24;
+                root.setAttribute('viewBox', `0 0 ${w} ${h}`);
+            }
+            if (!root.querySelector('path,circle,ellipse,rect,line,polyline,polygon')) throw new Error('empty');
+            // أيقونة أحادية اللون: يمكن تلوينها من أداة اللون
+            const mono = colors.size <= 1 && !colors.has('gradient');
+            if (mono) {
+                const only = [...colors][0];
+                root.querySelectorAll('*').forEach(el => PAINT.forEach(k => { const v = el.getAttribute(k); if (v && v.trim().toLowerCase() === only) el.setAttribute(k, '#C0C0C1'); }));
+                if (!root.getAttribute('fill') || root.getAttribute('fill').toLowerCase() === (only || '')) root.setAttribute('fill', root.getAttribute('fill') === 'none' ? 'none' : '#C0C0C1');
+            }
+            root.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
+            const markup = new XMLSerializer().serializeToString(root).replace(/\s+/g, ' ');
+            if (markup.length > MAX_OUT) throw new Error('big');
+            return { markup, mono };
+        }
+        const hash = str => { let h = 2166136261; for (let i = 0; i < str.length; i++) { h ^= str.charCodeAt(i); h = Math.imul(h, 16777619); } return (h >>> 0).toString(36); };
+        // يُسجَّل في المكتبة مع تلوين الأيقونات أحادية اللون عبر العلامة #C0C0C1
+        function registerSvg(id, markup, name) {
+            if (!/^<svg\b/.test(markup)) return;
+            const label = name || L('أيقونة مستوردة', 'Imported icon');
+            Icons.register({ id, ar: label, en: label, keywords: label + ' custom imported مخصص مستوردة', categories: ['mine'], custom: markup });
+        }
+        function readLib() { try { const v = JSON.parse(localStorage.getItem(LIB_KEY) || '[]'); return Array.isArray(v) ? v : []; } catch (_) { return []; } }
+        function writeLib(list) { try { localStorage.setItem(LIB_KEY, JSON.stringify(list)); return true; } catch (_) { return false; } }
+        function loadLib() {
+            readLib().forEach(e => {
+                if (!e || typeof e.svg !== 'string' || !/^u-[a-z0-9]+$/.test(e.id)) return;
+                try { const clean = sanitize(e.svg).markup; registerSvg(e.id, clean, e.name); } catch (_) { /* تُتجاهل */ }
+            });
+        }
+        function add(text, name) {
+            const { markup } = sanitize(text);
+            const id = 'u-' + hash(markup);
+            const list = readLib().filter(e => e.id !== id);
+            list.push({ id, name: String(name || '').slice(0, 60), svg: markup });
+            if (!writeLib(list)) throw new Error('storage');
+            Icons.unregister(id);
+            registerSvg(id, markup, name);
+            return id;
+        }
+        function remove(id) {
+            writeLib(readLib().filter(e => e.id !== id));
+            // الأيقونات الموجودة على الخريطة تبقى، لأن العنصر يحمل نسخته من الرسم
+            if (!FD.items.some(i => String(i.iconName || '').startsWith('seen:' + id + ':'))) Icons.unregister(id);
+            else { const ic = Icons.icons[id]; if (ic) ic.categories = []; }
+        }
+        loadLib();
+        return { sanitize, registerSvg, add, remove };
+    })();
 
     /* ---------------- مكتبة الأيقونات (واجهة PowerPoint) ---------------- */
     class SeenIconPicker {
@@ -829,6 +977,9 @@
                   <div class="seen-ip-preview" aria-hidden="true"></div>
                   <div class="seen-ip-status" aria-live="polite"></div>
                   <button type="button" class="seen-ip-legacy"></button>
+                  <button type="button" class="seen-ip-legacy seen-ip-import"></button>
+                  <button type="button" class="seen-ip-legacy seen-ip-remove" hidden></button>
+                  <input type="file" class="seen-ip-file" accept=".svg,image/svg+xml" hidden>
                   <button type="button" class="seen-ip-btn" data-close></button>
                   <button type="button" class="seen-ip-btn seen-ip-insert" disabled></button>
                 </div>
@@ -843,6 +994,17 @@
             this.preview = root.querySelector('.seen-ip-preview');
             this.insertBtn = root.querySelector('.seen-ip-insert');
             this.legacyBtn = root.querySelector('.seen-ip-legacy');
+            this.importBtn = root.querySelector('.seen-ip-import');
+            this.removeBtn = root.querySelector('.seen-ip-remove');
+            this.fileIn = root.querySelector('.seen-ip-file');
+            this.importBtn.addEventListener('click', () => this.fileIn.click());
+            this.fileIn.addEventListener('change', () => this.importFile(this.fileIn.files && this.fileIn.files[0]));
+            this.removeBtn.addEventListener('click', () => {
+                if (!this.selection || !Icons.icons[this.selection.id] || !Icons.icons[this.selection.id].custom) return;
+                if (!confirm(L('حذف هذه الأيقونة من «أيقوناتي»؟ لن تتأثر الأيقونات الموجودة على الخريطة.', 'Remove this icon from “My Icons”? Icons already on the map are not affected.'))) return;
+                CustomIcons.remove(this.selection.id);
+                this.selection = null; this.paintInsert(); this.renderGrid();
+            });
 
             root.addEventListener('click', e => { if (e.target === root || e.target.closest('[data-close]')) this.hide(); });
             let timer = null;
@@ -886,6 +1048,9 @@
             this.root.querySelector('.seen-ip-foot [data-close]').textContent = L('إلغاء', 'Cancel');
             this.legacyBtn.textContent = L('الأيقونات السابقة', 'Previous icons');
             this.legacyBtn.title = L('فتح مكتبة أيقونات Google السابقة', 'Open the previous Google icon library');
+            this.importBtn.textContent = L('استيراد SVG', 'Import SVG');
+            this.importBtn.title = L('أضف أيقونة SVG تملك حق استخدامها إلى «أيقوناتي»', 'Add an SVG icon you have the rights to use to “My Icons”');
+            this.removeBtn.textContent = L('حذف من أيقوناتي', 'Remove from My Icons');
             this.tabs.innerHTML = '';
             const cats = [{ id: 'all', ar: 'الكل', en: 'All' }, ...Icons.categories];
             cats.forEach(c => {
@@ -912,6 +1077,7 @@
         paintInsert() {
             this.insertBtn.disabled = !this.selection;
             this.insertBtn.textContent = L('إدراج', 'Insert');
+            if (this.removeBtn) this.removeBtn.hidden = !(this.selection && Icons.icons[this.selection.id] && Icons.icons[this.selection.id].custom);
         }
 
         tileHTML(id, variant) {
@@ -922,8 +1088,32 @@
                 Icons.svg(id, variant, '#1f2937', 44) + '<span class="seen-ip-check material-icons" aria-hidden="true">check</span></button>';
         }
 
+        importFile(file) {
+            this.fileIn.value = '';
+            if (!file) return;
+            const reader = new FileReader();
+            reader.onload = () => {
+                try {
+                    const name = String(file.name || '').replace(/\.svg$/i, '');
+                    const id = CustomIcons.add(String(reader.result || ''), name);
+                    this.category = 'mine'; this.search.value = '';
+                    this.paintTabs(); this.renderGrid();
+                    this.pick(id, 'filled');
+                } catch (e) {
+                    const msg = e && e.message === 'storage' ? L('تعذر الحفظ: مساحة التخزين في المتصفح ممتلئة', 'Could not save: browser storage is full')
+                        : e && (e.message === 'big' || e.message === 'size') ? L('ملف SVG كبير جدًا (الحد 24 كيلوبايت بعد التنقية)', 'SVG file is too large (24 KB limit after cleaning)')
+                            : L('الملف ليس أيقونة SVG صالحة', 'The file is not a valid SVG icon');
+                    this.status.textContent = msg;
+                    bus.emit('toast', msg);
+                }
+            };
+            reader.readAsText(file);
+        }
+
         pairHTML(id) {
             const icon = Icons.icons[id];
+            if (icon.custom) return `<div class="seen-ip-pair seen-ip-pair--single" data-id="${id}">${this.tileHTML(id, 'filled')}` +
+                `<div class="seen-ip-name">${esc(L(icon.ar, icon.en))}</div></div>`;
             return `<div class="seen-ip-pair" data-id="${id}">${this.tileHTML(id, 'filled')}${this.tileHTML(id, 'outline')}` +
                 `<div class="seen-ip-name">${esc(L(icon.ar, icon.en))}</div></div>`;
         }
@@ -934,14 +1124,18 @@
             if (this.category === 'all' && !q.trim()) {
                 Icons.categories.forEach(c => {
                     const ids = Icons.search('', c.id);
+                    if (!ids.length) return;
                     html += `<section class="seen-ip-section"><h3>${esc(L(c.ar, c.en))} <small dir="ltr">${ids.length}</small></h3><div class="seen-ip-grid">${ids.map(id => this.pairHTML(id)).join('')}</div></section>`;
                 });
             } else {
                 const ids = Icons.search(q, this.category);
                 html = ids.length
                     ? `<div class="seen-ip-grid">${ids.map(id => this.pairHTML(id)).join('')}</div>`
-                    : `<div class="seen-ip-empty"><span class="material-icons" aria-hidden="true">search_off</span>${esc(L('لا توجد نتائج مطابقة', 'No matching icons'))}</div>`;
+                    : this.category === 'mine' && !q.trim()
+                        ? `<div class="seen-ip-empty"><span class="material-icons" aria-hidden="true">upload_file</span>${esc(L('لا توجد أيقونات بعد. استخدم «استيراد SVG» لإضافة أيقونة تملك حق استخدامها.', 'No icons yet. Use “Import SVG” to add an icon you have the rights to use.'))}</div>`
+                        : `<div class="seen-ip-empty"><span class="material-icons" aria-hidden="true">search_off</span>${esc(L('لا توجد نتائج مطابقة', 'No matching icons'))}</div>`;
             }
+            if (this.packState === 'loading') html += `<div class="seen-ip-empty seen-ip-loading">${esc(L('جارٍ تحميل بقية الأيقونات…', 'Loading more icons…'))}</div>`;
             this.body.innerHTML = html;
             if (this.selection) this.describe(this.selection.id, this.selection.variant);
             else { this.status.textContent = ''; if (this.preview) this.preview.innerHTML = ''; }
@@ -978,6 +1172,11 @@
             this.search.value = '';
             this.category = 'all';
             this.texts();
+            // حزمة Fluent تُحمَّل عند أول فتح فقط
+            if (this.packState !== 'ready') {
+                this.packState = 'loading';
+                Icons.loadPack().then(ok => { this.packState = ok ? 'ready' : 'failed'; if (this.isOpen) this.renderGrid(); });
+            }
             this.renderGrid();
             this.root.hidden = false;
             this.previousFocus = document.activeElement;
